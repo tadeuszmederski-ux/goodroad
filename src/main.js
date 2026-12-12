@@ -49,6 +49,7 @@ const el = {
   providerBadgeBtn: document.getElementById('providerBadgeBtn'),
   providerBadgeText: document.getElementById('providerBadgeText'),
   providerDot: document.getElementById('providerDot'),
+  mobileMapToggleBtn: document.getElementById('mobileMapToggleBtn'),
   phoneModalBtn: document.getElementById('phoneModalBtn'),
   driveModeBtn: document.getElementById('driveModeBtn'),
   themeToggleBtn: document.getElementById('themeToggleBtn'),
@@ -1175,6 +1176,22 @@ function bindEvents() {
   });
   el.saveSettingsBtn.addEventListener('click', handleSaveSettings);
 
+  // Mobile Fullscreen Map / Panel Toggle
+  const updateMobileMapBtn = () => {
+    const collapsed = el.sidebar.classList.contains('collapsed');
+    el.mobileMapToggleBtn.innerHTML = collapsed
+      ? '<span class="btn-icon">📋</span><span class="btn-label">Trasa</span>'
+      : '<span class="btn-icon">🗺️</span><span class="btn-label">Mapa</span>';
+  };
+
+  el.mobileMapToggleBtn.addEventListener('click', () => {
+    const willCollapse = !el.sidebar.classList.contains('collapsed');
+    el.sidebar.classList.remove('expanded');
+    el.sidebar.classList.toggle('collapsed', willCollapse);
+    updateMobileMapBtn();
+    setTimeout(() => mapManager.active.resize(), 260);
+  });
+
   // Mobile Bottom Sheet Handle (cycle normal -> expanded -> collapsed)
   el.mobileSheetHandle.addEventListener('click', () => {
     if (el.sidebar.classList.contains('collapsed')) {
@@ -1185,6 +1202,8 @@ function bindEvents() {
     } else {
       el.sidebar.classList.add('expanded');
     }
+    updateMobileMapBtn();
+    setTimeout(() => mapManager.active.resize(), 260);
   });
 }
 

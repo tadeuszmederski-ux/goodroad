@@ -117,6 +117,13 @@ export class OsmMapRenderer {
     this.routeGroup = L.layerGroup().addTo(this.map);
     this.eventsGroup = L.layerGroup().addTo(this.map);
     this.setTheme(theme);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => {
+        if (this.map) this.map.invalidateSize();
+      }).observe(this.containerEl);
+    }
+    setTimeout(() => this.map && this.map.invalidateSize(), 250);
   }
 
   setTheme(theme) {
@@ -126,11 +133,25 @@ export class OsmMapRenderer {
       this.map.removeLayer(this.tileLayer);
     }
     const cfg = TILE_LAYERS[theme] || TILE_LAYERS.dark;
+    let switchedFallback = false;
     this.tileLayer = L.tileLayer(cfg.url, {
       attribution: cfg.attribution,
       maxZoom: 19,
       subdomains: 'abcd'
     }).addTo(this.map);
+
+    // Automatic fallback to standard OSM tiles if CARTO is blocked on mobile network/DNS
+    this.tileLayer.on('tileerror', () => {
+      if (switchedFallback || !this.map) return;
+      switchedFallback = true;
+      this.map.removeLayer(this.tileLayer);
+      this.tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap',
+        maxZoom: 19
+      }).addTo(this.map);
+      if (this.radarLayer) this.radarLayer.bringToFront();
+    });
+
     if (this.radarLayer) {
       this.radarLayer.bringToFront();
     }
