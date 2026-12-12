@@ -93,8 +93,12 @@ export class MapManager {
     this.active.renderRoadEvents(this.lastRoadEvents);
   }
 
-  focusLatLon(lat, lon) {
-    this.active.focusLatLon(lat, lon);
+  focusLatLon(lat, lon, zoom = 11) {
+    this.active.focusLatLon(lat, lon, zoom);
+  }
+
+  centerOn(lat, lon, zoom = 13) {
+    this.active.centerOn(lat, lon, zoom);
   }
 
   renderRoute(route, evaluatedPoints, opts = { fitBounds: true }) {

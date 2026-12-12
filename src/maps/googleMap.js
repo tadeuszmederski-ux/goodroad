@@ -149,9 +149,7 @@ export class GoogleMapRenderer {
         center: { lat: 52.0, lng: 19.3 },
         zoom: 6,
         styles: theme === 'dark' ? DARK_MAP_STYLES : [],
-        mapTypeControl: false,
-        streetViewControl: false,
-        fullscreenControl: false
+        disableDefaultUI: true
       });
       this.trafficLayer = new gmaps.TrafficLayer();
       this.infoWindow = new gmaps.InfoWindow();
@@ -224,10 +222,16 @@ export class GoogleMapRenderer {
     });
   }
 
-  focusLatLon(lat, lon) {
+  focusLatLon(lat, lon, zoom = 11) {
     if (!this.map) return;
     this.map.panTo({ lat, lng: lon });
-    if ((this.map.getZoom() || 6) < 11) this.map.setZoom(11);
+    if ((this.map.getZoom() || 6) < zoom) this.map.setZoom(zoom);
+  }
+
+  centerOn(lat, lon, zoom = 13) {
+    if (!this.map) return;
+    this.map.panTo({ lat, lng: lon });
+    this.map.setZoom(zoom);
   }
 
   setRadarFrame(host, path) {

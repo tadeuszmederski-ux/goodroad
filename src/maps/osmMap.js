@@ -2,16 +2,8 @@
 
 import { SEVERITY_COLORS, describeRelativeWind, formatClock, windDirLabel } from '../config.js';
 
-const TILE_LAYERS = {
-  dark: {
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO'
-  },
-  light: {
-    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO'
-  }
-};
+const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 
 function buildPopupHtml(pt) {
   const w = pt.weather;
@@ -111,7 +103,7 @@ export class OsmMapRenderer {
     this.map = L.map(this.containerEl, {
       center: [52.0, 19.3],
       zoom: 6,
-      zoomControl: true
+      zoomControl: false
     });
 
     this.routeGroup = L.layerGroup().addTo(this.map);
@@ -129,29 +121,13 @@ export class OsmMapRenderer {
   setTheme(theme) {
     this.theme = theme;
     if (!this.map) return;
-    if (this.tileLayer) {
-      this.map.removeLayer(this.tileLayer);
-    }
-    const cfg = TILE_LAYERS[theme] || TILE_LAYERS.dark;
-    let switchedFallback = false;
-    this.tileLayer = L.tileLayer(cfg.url, {
-      attribution: cfg.attribution,
-      maxZoom: 19,
-      subdomains: 'abcd'
-    }).addTo(this.map);
-
-    // Automatic fallback to standard OSM tiles if CARTO is blocked on mobile network/DNS
-    this.tileLayer.on('tileerror', () => {
-      if (switchedFallback || !this.map) return;
-      switchedFallback = true;
-      this.map.removeLayer(this.tileLayer);
-      this.tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; OpenStreetMap',
+    this.containerEl.classList.toggle('osm-dark-tiles', theme === 'dark');
+    if (!this.tileLayer) {
+      this.tileLayer = L.tileLayer(OSM_TILE_URL, {
+        attribution: OSM_ATTRIBUTION,
         maxZoom: 19
       }).addTo(this.map);
-      if (this.radarLayer) this.radarLayer.bringToFront();
-    });
-
+    }
     if (this.radarLayer) {
       this.radarLayer.bringToFront();
     }
@@ -199,9 +175,14 @@ export class OsmMapRenderer {
     }
   }
 
-  focusLatLon(lat, lon) {
+  focusLatLon(lat, lon, zoom = 11) {
     if (!this.map) return;
-    this.map.flyTo([lat, lon], Math.max(this.map.getZoom(), 11), { duration: 0.5 });
+    this.map.flyTo([lat, lon], Math.max(this.map.getZoom(), zoom), { duration: 0.5 });
+  }
+
+  centerOn(lat, lon, zoom = 13) {
+    if (!this.map) return;
+    this.map.flyTo([lat, lon], zoom, { duration: 0.6 });
   }
 
   setRadarFrame(host, path) {

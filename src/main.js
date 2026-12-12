@@ -130,6 +130,8 @@ const el = {
   radarAnimLabel: document.getElementById('radarAnimLabel'),
   overlayModeBtn: document.getElementById('overlayModeBtn'),
   overlayModeState: document.getElementById('overlayModeState'),
+  centerMeBtn: document.getElementById('centerMeBtn'),
+  centerMeLabel: document.getElementById('centerMeLabel'),
   fitRouteBtn: document.getElementById('fitRouteBtn'),
 
   liveHud: document.getElementById('liveHud'),
@@ -1166,6 +1168,34 @@ function bindEvents() {
     const mode = overlayModes[overlayModeIdx];
     el.overlayModeState.textContent = mode.label;
     mapManager.setOverlayMode(mode.id);
+  });
+
+  el.centerMeBtn.addEventListener('click', () => {
+    const known = liveDrive.getLastPosition();
+    if (known) {
+      mapManager.setCarPosition(known.lat, known.lon);
+      mapManager.centerOn(known.lat, known.lon, 13);
+      return;
+    }
+    if (!('geolocation' in navigator)) {
+      showBanner('Przeglądarka nie obsługuje GPS.', 'error');
+      return;
+    }
+    el.centerMeLabel.textContent = 'Szukam…';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        mapManager.setCarPosition(lat, lon);
+        mapManager.centerOn(lat, lon, 13);
+        el.centerMeLabel.textContent = 'Centruj';
+      },
+      () => {
+        el.centerMeLabel.textContent = 'Centruj';
+        showBanner('Nie udało się pobrać lokalizacji GPS. Sprawdź zgodę na lokalizację.', 'error');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
   });
 
   el.fitRouteBtn.addEventListener('click', () => mapManager.fitRoute());
