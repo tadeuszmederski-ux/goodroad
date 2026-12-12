@@ -1385,10 +1385,13 @@ input:focus {
   flex: 1;
   position: relative;
   min-width: 0;
+  min-height: 0;
   background: #0b1220;
 }
 
 .map-canvas {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
 }
@@ -1947,49 +1950,46 @@ input:focus {
     overflow: hidden;
   }
 
-  /* Default on mobile: Route Planner tab visible (100% screen), Map tab hidden until switched */
+  /* Keep map-stage ALWAYS mounted at full real pixel dimensions (never display:none!)
+     so Google Maps & Leaflet always initialize and load tiles properly on Android. */
+  .map-stage {
+    display: block !important;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1;
+  }
+
+  /* Route Planner tab sits cleanly over workspace; hiding it reveals the live map underneath */
   .sidebar {
+    position: absolute;
+    inset: 0;
     width: 100%;
     max-width: 100%;
     height: 100%;
-    flex: 1;
-    min-height: 0;
     border-right: none;
     border-top: none;
     border-radius: 0;
     box-shadow: none;
-    position: relative;
-    z-index: 10;
+    z-index: 520;
+    background: var(--bg);
   }
 
   .mobile-sheet-handle {
     display: none !important;
   }
 
-  .map-stage {
-    display: none;
-    width: 100%;
-    height: 100%;
-    flex: 1;
-    min-height: 0;
-    position: relative;
-  }
-
-  /* When Map tab is active on mobile: 100% fullscreen map! */
+  /* When Map tab is active on mobile: hide sidebar to expose 100% fullscreen map! */
   .app-shell.mobile-tab-map .sidebar {
     display: none;
   }
 
-  .app-shell.mobile-tab-map .map-stage {
-    display: flex;
-    flex-direction: column;
-  }
-
   .map-canvas {
-    flex: 1;
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
-    min-height: 0;
   }
 
   /* Horizontal scrollable single-row toolbar at top of mobile map */
