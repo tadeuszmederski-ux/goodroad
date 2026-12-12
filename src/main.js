@@ -1,0 +1,1212 @@
+// Goodroad — Main Application Controller
+
+import {
+  PRESET_ROUTES,
+  SEVERITY_LABELS,
+  describeRelativeWind,
+  formatClock,
+  formatDayClock,
+  formatDistance,
+  formatDuration,
+  loadSettings,
+  saveSettings,
+  toDatetimeLocalValue,
+  windDirLabel
+} from './config.js';
+import { enrichCheckpointNames, geocodeSingle, reverseGeocode, searchPlaces } from './geocoding.js';
+import { buildNavigationLinks, calculateRoute, sampleRouteCheckpoints } from './routing.js';
+import { fetchRoadEventsAlongRoute } from './roadEvents.js';
+import { computeDepartureOptions, evaluateRouteAtDeparture, fetchBatchWeather } from './weather.js';
+import { MapManager } from './maps/mapManager.js';
+import { RadarController } from './maps/radar.js';
+import { renderWeatherChart } from './ui/chart.js';
+import { LiveDriveController, speakRouteBriefing, startVoiceDictation } from './ui/voice.js';
+
+// Register PWA Service Worker
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
+
+// Application State
+const state = {
+  settings: loadSettings(),
+  origin: null,      // { label, lat, lon }
+  destination: null, // { label, lat, lon }
+  waypoints: [],     // [{ id, label, lat, lon, stopMinutes }]
+  departureMs: Date.now(),
+  route: null,
+  checkpoints: null,
+  weatherSeries: null,
+  evaluation: null,
+  departureOptions: null,
+  selectedPointIndex: 0
+};
+
+// DOM References
+const el = {
+  providerBadgeBtn: document.getElementById('providerBadgeBtn'),
+  providerBadgeText: document.getElementById('providerBadgeText'),
+  providerDot: document.getElementById('providerDot'),
+  phoneModalBtn: document.getElementById('phoneModalBtn'),
+  driveModeBtn: document.getElementById('driveModeBtn'),
+  themeToggleBtn: document.getElementById('themeToggleBtn'),
+  themeIcon: document.getElementById('themeIcon'),
+  settingsBtn: document.getElementById('settingsBtn'),
+
+  sidebar: document.getElementById('sidebar'),
+  mobileSheetHandle: document.getElementById('mobileSheetHandle'),
+
+  originInput: document.getElementById('originInput'),
+  originDropdown: document.getElementById('originDropdown'),
+  originVoiceBtn: document.getElementById('originVoiceBtn'),
+  myLocationBtn: document.getElementById('myLocationBtn'),
+  waypointsContainer: document.getElementById('waypointsContainer'),
+  destInput: document.getElementById('destInput'),
+  destDropdown: document.getElementById('destDropdown'),
+  destVoiceBtn: document.getElementById('destVoiceBtn'),
+  swapBtn: document.getElementById('swapBtn'),
+  addWaypointBtn: document.getElementById('addWaypointBtn'),
+
+  departureReadout: document.getElementById('departureReadout'),
+  dayPills: document.getElementById('dayPills'),
+  customDateLabel: document.getElementById('customDateLabel'),
+  departureDateInput: document.getElementById('departureDateInput'),
+  timeMinusBtn: document.getElementById('timeMinusBtn'),
+  departureTimeInput: document.getElementById('departureTimeInput'),
+  timePlusBtn: document.getElementById('timePlusBtn'),
+  timeSlider: document.getElementById('timeSlider'),
+  planRouteBtn: document.getElementById('planRouteBtn'),
+  planRouteBtnText: document.getElementById('planRouteBtnText'),
+  planSpinner: document.getElementById('planSpinner'),
+  statusBanner: document.getElementById('statusBanner'),
+
+  emptyState: document.getElementById('emptyState'),
+  resultsContainer: document.getElementById('resultsContainer'),
+  summaryDuration: document.getElementById('summaryDuration'),
+  summaryMeta: document.getElementById('summaryMeta'),
+  safetyGauge: document.getElementById('safetyGauge'),
+  safetyScore: document.getElementById('safetyScore'),
+  safetyLabel: document.getElementById('safetyLabel'),
+  summaryHeadline: document.getElementById('summaryHeadline'),
+  summaryWindBar: document.getElementById('summaryWindBar'),
+  trafficNote: document.getElementById('trafficNote'),
+
+  openGoogleMapsLink: document.getElementById('openGoogleMapsLink'),
+  openWazeLink: document.getElementById('openWazeLink'),
+  speakBriefingBtn: document.getElementById('speakBriefingBtn'),
+
+  warningsCard: document.getElementById('warningsCard'),
+  warningsCount: document.getElementById('warningsCount'),
+  warningsList: document.getElementById('warningsList'),
+
+  roadEventsCard: document.getElementById('roadEventsCard'),
+  roadEventsStatus: document.getElementById('roadEventsStatus'),
+  roadEventsList: document.getElementById('roadEventsList'),
+
+  optimizerCallout: document.getElementById('optimizerCallout'),
+  optimizerStrip: document.getElementById('optimizerStrip'),
+  weatherChart: document.getElementById('weatherChart'),
+  timelineList: document.getElementById('timelineList'),
+
+  osmMapEl: document.getElementById('osmMapEl'),
+  googleMapEl: document.getElementById('googleMapEl'),
+  trafficToggleBtn: document.getElementById('trafficToggleBtn'),
+  trafficToggleState: document.getElementById('trafficToggleState'),
+  windToggleBtn: document.getElementById('windToggleBtn'),
+  windToggleState: document.getElementById('windToggleState'),
+  eventsToggleBtn: document.getElementById('eventsToggleBtn'),
+  eventsToggleState: document.getElementById('eventsToggleState'),
+  radarToggleBtn: document.getElementById('radarToggleBtn'),
+  radarToggleState: document.getElementById('radarToggleState'),
+  radarAnimBtn: document.getElementById('radarAnimBtn'),
+  radarAnimIcon: document.getElementById('radarAnimIcon'),
+  radarAnimLabel: document.getElementById('radarAnimLabel'),
+  overlayModeBtn: document.getElementById('overlayModeBtn'),
+  overlayModeState: document.getElementById('overlayModeState'),
+  fitRouteBtn: document.getElementById('fitRouteBtn'),
+
+  liveHud: document.getElementById('liveHud'),
+  liveHudTitle: document.getElementById('liveHudTitle'),
+  liveHudSub: document.getElementById('liveHudSub'),
+  liveRerouteBtn: document.getElementById('liveRerouteBtn'),
+  liveVoiceToggle: document.getElementById('liveVoiceToggle'),
+  liveStopBtn: document.getElementById('liveStopBtn'),
+
+  phoneModal: document.getElementById('phoneModal'),
+  closePhoneModalBtn: document.getElementById('closePhoneModalBtn'),
+  phoneQrImg: document.getElementById('phoneQrImg'),
+  phoneWifiUrlInput: document.getElementById('phoneWifiUrlInput'),
+  copyWifiUrlBtn: document.getElementById('copyWifiUrlBtn'),
+
+  settingsModal: document.getElementById('settingsModal'),
+  closeSettingsBtn: document.getElementById('closeSettingsBtn'),
+  googleApiKeyInput: document.getElementById('googleApiKeyInput'),
+  toggleKeyVisibilityBtn: document.getElementById('toggleKeyVisibilityBtn'),
+  settingShowTraffic: document.getElementById('settingShowTraffic'),
+  settingAutoVoice: document.getElementById('settingAutoVoice'),
+  clearKeyBtn: document.getElementById('clearKeyBtn'),
+  saveSettingsBtn: document.getElementById('saveSettingsBtn')
+};
+
+// Map Manager & Live Drive Controller
+const mapManager = new MapManager(el.osmMapEl, el.googleMapEl, (idx) => {
+  selectCheckpoint(idx, false);
+});
+
+const liveDrive = new LiveDriveController({
+  onPosition: (lat, lon) => mapManager.setCarPosition(lat, lon),
+  onHudUpdate: (title, sub, severity) => {
+    el.liveHudTitle.textContent = title;
+    el.liveHudSub.textContent = sub;
+    const borderColors = ['#22c55e', '#eab308', '#f97316', '#ef4444'];
+    el.liveHud.style.borderColor = borderColors[severity] || '#38bdf8';
+  },
+  onOffRoute: async (lat, lon) => {
+    if (!state.destination) {
+      liveDrive.setRerouting(false);
+      return;
+    }
+    try {
+      const name = (await reverseGeocode(lat, lon)) || 'Bieżąca pozycja GPS';
+      state.origin = { label: name, lat, lon };
+      el.originInput.value = name;
+      setDepartureDate(new Date(), false);
+      await planTrip();
+    } finally {
+      liveDrive.setRerouting(false);
+    }
+  },
+  onError: (msg) => showBanner(msg, 'error')
+});
+
+// Helpers
+function showBanner(message, type = 'info') {
+  el.statusBanner.textContent = message;
+  el.statusBanner.className = `status-banner ${type}`;
+}
+
+function clearBanner() {
+  el.statusBanner.className = 'status-banner hidden';
+  el.statusBanner.textContent = '';
+}
+
+function setLoading(isLoading, label = 'Sprawdź pogodę na trasie') {
+  el.planRouteBtn.disabled = isLoading;
+  el.planRouteBtnText.textContent = label;
+  el.planSpinner.classList.toggle('hidden', !isLoading);
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  el.themeIcon.textContent = theme === 'dark' ? '☀️' : '🌙';
+  mapManager.setTheme(theme);
+}
+
+function updateProviderBadge() {
+  const isGoogle = mapManager.activeProvider === 'google';
+  el.providerDot.classList.toggle('google', isGoogle);
+  el.providerBadgeText.textContent = isGoogle ? 'Google Maps • Korki' : 'OpenStreetMap (Darmowy)';
+
+  if (isGoogle) {
+    const on = state.settings.showTraffic;
+    el.trafficToggleBtn.classList.toggle('active', on);
+    el.trafficToggleState.textContent = on ? 'Wł.' : 'Wył.';
+  } else {
+    el.trafficToggleBtn.classList.remove('active');
+    el.trafficToggleState.textContent = 'Google API';
+  }
+}
+
+function dateKeyLocal(d) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function setDepartureDate(date, reevaluate = false) {
+  const minMs = Date.now() - 5 * 60_000;
+  const maxMs = Date.now() + 6 * 24 * 3600_000;
+  const clamped = new Date(Math.max(minMs, Math.min(maxMs, date.getTime())));
+  state.departureMs = clamped.getTime();
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const hhmm = `${pad(clamped.getHours())}:${pad(clamped.getMinutes())}`;
+  const minsOfDay = clamped.getHours() * 60 + clamped.getMinutes();
+
+  el.departureTimeInput.value = hhmm;
+  el.timeSlider.value = String(Math.min(1410, Math.round(minsOfDay / 30) * 30));
+  el.departureDateInput.value = dateKeyLocal(clamped);
+
+  // Set allowed date range (today .. +6 days)
+  const today = new Date();
+  const maxDay = new Date(today.getTime() + 6 * 24 * 3600_000);
+  el.departureDateInput.min = dateKeyLocal(today);
+  el.departureDateInput.max = dateKeyLocal(maxDay);
+
+  // Highlight active day pill
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const startOfTarget = new Date(clamped.getFullYear(), clamped.getMonth(), clamped.getDate());
+  const dayDiff = Math.round((startOfTarget - startOfToday) / 86_400_000);
+
+  el.dayPills.querySelectorAll('.day-pill').forEach((p) => p.classList.remove('active'));
+  if (dayDiff >= 0 && dayDiff <= 2) {
+    const pill = el.dayPills.querySelector(`.day-pill[data-day-offset="${dayDiff}"]`);
+    if (pill) pill.classList.add('active');
+    el.customDateLabel.textContent = 'Inna';
+  } else {
+    const customPill = el.dayPills.querySelector('.day-pill-custom');
+    if (customPill) customPill.classList.add('active');
+    el.customDateLabel.textContent = clamped.toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' });
+  }
+
+  const dayName =
+    dayDiff === 0
+      ? 'Dziś'
+      : dayDiff === 1
+      ? 'Jutro'
+      : dayDiff === 2
+      ? 'Pojutrze'
+      : clamped.toLocaleDateString('pl-PL', { weekday: 'short', day: 'numeric', month: 'short' });
+  el.departureReadout.textContent = `${dayName}, ${hhmm}`;
+
+  if (reevaluate && state.checkpoints && state.weatherSeries) {
+    applyDepartureEvaluation(state.departureMs);
+  }
+}
+
+// Autocomplete wiring
+function attachAutocomplete(inputEl, dropdownEl, onPick) {
+  let timer = null;
+
+  inputEl.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = inputEl.value.trim();
+    if (q.length < 2) {
+      dropdownEl.classList.add('hidden');
+      return;
+    }
+    timer = setTimeout(async () => {
+      const results = await searchPlaces(q, { useGoogle: mapManager.activeProvider === 'google' });
+      if (results.length === 0) {
+        dropdownEl.classList.add('hidden');
+        return;
+      }
+      dropdownEl.innerHTML = results
+        .map(
+          (r, i) => `
+            <div class="autocomplete-item" data-idx="${i}">
+              <span class="autocomplete-main">${escapeHtml(r.main)}</span>
+              ${r.sub ? `<span class="autocomplete-sub">${escapeHtml(r.sub)}</span>` : ''}
+            </div>
+          `
+        )
+        .join('');
+      dropdownEl.classList.remove('hidden');
+
+      dropdownEl.querySelectorAll('.autocomplete-item').forEach((itemEl) => {
+        itemEl.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          const chosen = results[parseInt(itemEl.dataset.idx, 10)];
+          inputEl.value = chosen.label;
+          dropdownEl.classList.add('hidden');
+          onPick(chosen);
+        });
+      });
+    }, 260);
+  });
+
+  inputEl.addEventListener('blur', () => {
+    setTimeout(() => dropdownEl.classList.add('hidden'), 180);
+  });
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Waypoints UI
+let waypointSeq = 1;
+
+function renderWaypoints() {
+  el.waypointsContainer.innerHTML = state.waypoints
+    .map(
+      (wp, idx) => `
+      <div class="waypoint-row" data-wp-id="${wp.id}">
+        <div class="input-group">
+          <span class="point-marker marker-mid">${idx + 1}</span>
+          <div class="autocomplete-wrap">
+            <input type="text" class="wp-input" value="${escapeHtml(wp.label)}" placeholder="Przystanek po drodze (np. Łódź)" autocomplete="off" />
+            <div class="autocomplete-list hidden wp-dropdown"></div>
+          </div>
+          <button class="mini-btn wp-remove" title="Usuń przystanek">✕</button>
+        </div>
+        <div class="stop-duration-row">
+          <span>Planowany postój (przesuwa prognozę dalej):</span>
+          <input type="number" class="wp-stop-min" min="0" max="480" step="5" value="${wp.stopMinutes}" />
+          <span>min</span>
+        </div>
+      </div>
+    `
+    )
+    .join('');
+
+  el.waypointsContainer.querySelectorAll('.waypoint-row').forEach((row) => {
+    const id = parseInt(row.dataset.wpId, 10);
+    const wp = state.waypoints.find((w) => w.id === id);
+    const input = row.querySelector('.wp-input');
+    const dropdown = row.querySelector('.wp-dropdown');
+    const stopInput = row.querySelector('.wp-stop-min');
+    const removeBtn = row.querySelector('.wp-remove');
+
+    attachAutocomplete(input, dropdown, (place) => {
+      wp.label = place.label;
+      wp.lat = place.lat;
+      wp.lon = place.lon;
+    });
+
+    input.addEventListener('change', () => {
+      if (input.value.trim() !== wp.label) {
+        wp.label = input.value.trim();
+        wp.lat = null;
+        wp.lon = null;
+      }
+    });
+
+    stopInput.addEventListener('change', () => {
+      wp.stopMinutes = Math.max(0, parseInt(stopInput.value, 10) || 0);
+    });
+
+    removeBtn.addEventListener('click', () => {
+      state.waypoints = state.waypoints.filter((w) => w.id !== id);
+      renderWaypoints();
+    });
+  });
+}
+
+// Core Route + Weather Planning Flow
+async function planTrip() {
+  clearBanner();
+  const originText = el.originInput.value.trim();
+  const destText = el.destInput.value.trim();
+
+  if (!originText || !destText) {
+    showBanner('Wpisz miejsce wyjazdu oraz cel podróży.', 'error');
+    return;
+  }
+
+  // Ensure departure time isn't stale if user didn't touch it
+  if (!state.departureMs || Number.isNaN(state.departureMs)) {
+    setDepartureDate(new Date(), false);
+  }
+
+  setLoading(true, 'Wyznaczam trasę…');
+
+  try {
+    // 1. Resolve coordinates for origin, waypoints, and destination
+    const geoOpts = { useGoogle: mapManager.activeProvider === 'google' };
+    if (!state.origin || state.origin.label !== originText) {
+      state.origin = await geocodeSingle(originText, geoOpts);
+      el.originInput.value = state.origin.label;
+    }
+
+    const resolvedWaypoints = [];
+    for (const wp of state.waypoints) {
+      if (!wp.label.trim()) continue;
+      if (wp.lat == null || wp.lon == null) {
+        const g = await geocodeSingle(wp.label, geoOpts);
+        wp.label = g.label;
+        wp.lat = g.lat;
+        wp.lon = g.lon;
+      }
+      resolvedWaypoints.push(wp);
+    }
+
+    if (!state.destination || state.destination.label !== destText) {
+      state.destination = await geocodeSingle(destText, geoOpts);
+      el.destInput.value = state.destination.label;
+    }
+
+    const stops = [
+      { ...state.origin, stopMinutes: 0 },
+      ...resolvedWaypoints,
+      { ...state.destination, stopMinutes: 0 }
+    ];
+
+    // 2. Calculate driving route (Google Routes API with traffic OR free OSRM)
+    const route = await calculateRoute(stops, state.departureMs, state.settings);
+    state.route = route;
+
+    // 3. Sample route checkpoints + fetch Open-Meteo batch forecast + reverse-geocode checkpoint names
+    setLoading(true, 'Pobieram prognozę na trasie…');
+    const checkpoints = sampleRouteCheckpoints(route);
+
+    const [weatherSeries] = await Promise.all([
+      fetchBatchWeather(checkpoints),
+      enrichCheckpointNames(checkpoints)
+    ]);
+
+    state.checkpoints = checkpoints;
+    state.weatherSeries = weatherSeries;
+
+    // 4. Evaluate weather at chosen departure time + compare alternative departure windows
+    applyDepartureEvaluation(state.departureMs, true);
+    el.fitRouteBtn.classList.remove('hidden');
+
+    // 5. Auto-load speed cameras (fotoradary / OPP) and roadworks along route in background
+    loadRoadEventsForRoute(route);
+  } catch (err) {
+    console.error(err);
+    showBanner(err.message || 'Wystąpił błąd podczas wyznaczania trasy.', 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+let roadEventsReqSeq = 0;
+
+async function loadRoadEventsForRoute(route) {
+  const seq = ++roadEventsReqSeq;
+  mapManager.renderRoadEvents([]);
+  liveDrive.setRoadEvents([]);
+  el.roadEventsCard.classList.remove('hidden');
+  el.roadEventsStatus.textContent = 'Szukam fotoradarów i robót…';
+  el.roadEventsList.innerHTML = '';
+
+  try {
+    const res = await fetchRoadEventsAlongRoute(route);
+    if (seq !== roadEventsReqSeq) return; // outdated route
+
+    mapManager.renderRoadEvents(res.all);
+    liveDrive.setRoadEvents(res.all);
+
+    const camCount = res.cameras.length;
+    const workCount = res.roadworks.length;
+    el.roadEventsStatus.textContent = `${camCount} fot. • ${workCount} utr. (OSM)`;
+
+    if (res.all.length === 0) {
+      el.roadEventsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Brak zapisanych fotoradarów i robót OSM bezpośrednio na tej trasie.</div>`;
+      return;
+    }
+
+    el.roadEventsList.innerHTML = res.all
+      .map(
+        (ev, idx) => `
+          <div class="road-event-row" data-ev-idx="${idx}">
+            <div class="road-event-left">
+              <span>${ev.icon}</span>
+              <span class="road-event-title">${escapeHtml(ev.title)}</span>
+            </div>
+            <span class="road-event-km">${ev.distanceKm} km</span>
+          </div>
+        `
+      )
+      .join('');
+
+    el.roadEventsList.querySelectorAll('.road-event-row').forEach((row) => {
+      row.addEventListener('click', () => {
+        const ev = res.all[parseInt(row.dataset.evIdx, 10)];
+        if (ev) mapManager.focusLatLon(ev.lat, ev.lon);
+      });
+    });
+  } catch {
+    if (seq !== roadEventsReqSeq) return;
+    el.roadEventsStatus.textContent = 'Chwilowo niedostępne';
+  }
+}
+
+function applyDepartureEvaluation(departureMs, fitBounds = false) {
+  setDepartureDate(new Date(departureMs), false);
+
+  const evaluation = evaluateRouteAtDeparture(state.checkpoints, state.weatherSeries, state.departureMs);
+  const departureOptions = computeDepartureOptions(state.checkpoints, state.weatherSeries, state.departureMs);
+
+  state.evaluation = evaluation;
+  state.departureOptions = departureOptions;
+  state.selectedPointIndex = 0;
+
+  liveDrive.setRoutePoints(evaluation.points, state.route?.coordinates);
+
+  renderResults();
+  mapManager.renderRoute(state.route, evaluation.points, { fitBounds });
+}
+
+function renderResults() {
+  const { route, evaluation, departureOptions } = state;
+  const { points, summary } = evaluation;
+
+  el.emptyState.classList.add('hidden');
+  el.resultsContainer.classList.remove('hidden');
+
+  // 1. Summary Card
+  const arrivalMs = evaluation.departureMs + route.totalDurationS * 1000;
+  el.summaryDuration.textContent = formatDuration(route.totalDurationS);
+  const stopsTxt = route.stopDurationS > 0 ? ` (w tym ${Math.round(route.stopDurationS / 60)} min postojów)` : '';
+  el.summaryMeta.textContent = `${formatDistance(route.totalDistanceM)} • Przyjazd ok. ${formatClock(arrivalMs)}${stopsTxt}`;
+
+  el.safetyGauge.className = `safety-gauge sev-${summary.maxSeverity}`;
+  el.safetyScore.textContent = `${summary.score}/100`;
+  el.safetyLabel.textContent = SEVERITY_LABELS[summary.maxSeverity];
+  el.summaryHeadline.textContent = summary.headline;
+
+  // Wind Summary Bar (max wind & gusts along route)
+  const windiest = points.reduce((best, p) => (p.weather.windGusts > best.weather.windGusts ? p : best), points[0]);
+  const maxWind = Math.round(Math.max(...points.map((p) => p.weather.windSpeed || 0)));
+  const maxGusts = Math.round(windiest.weather.windGusts || 0);
+  const relW = describeRelativeWind(windiest.weather.windDir, windiest.bearing);
+  el.summaryWindBar.innerHTML = `
+    <span>💨 Wiatr maks.: <strong>${maxWind} km/h</strong> (porywy <strong>${maxGusts} km/h</strong>)</span>
+    <span class="wind-rel-tag ${relW.isCrosswind && maxGusts >= 45 ? 'cross' : ''}">
+      <i class="wind-arrow" style="transform:rotate(${relW.blowToDeg}deg)">↑</i>${relW.compass} • ${relW.relation}
+    </span>
+  `;
+
+  if (route.hasLiveTraffic) {
+    el.trafficNote.classList.remove('hidden');
+    if (route.trafficDelayS >= 120) {
+      el.trafficNote.textContent = `🚦 Korki Google uwzględnione w prognozie: +${Math.round(route.trafficDelayS / 60)} min opóźnienia`;
+      el.trafficNote.style.color = 'var(--warning)';
+    } else {
+      el.trafficNote.textContent = `🚦 Korki Google uwzględnione — ruch płynny na trasie`;
+      el.trafficNote.style.color = 'var(--ok)';
+    }
+  } else if (route.googleMapWithOsrmRoute) {
+    el.trafficNote.classList.remove('hidden');
+    el.trafficNote.textContent = `🚦 Korki Google widoczne na żywo na mapie`;
+    el.trafficNote.style.color = 'var(--accent)';
+  } else {
+    el.trafficNote.classList.add('hidden');
+  }
+
+  // Deep Links (Google Maps + Waze)
+  const links = buildNavigationLinks(route.stops);
+  el.openGoogleMapsLink.href = links.googleMapsUrl;
+  el.openWazeLink.href = links.wazeUrl;
+
+  // 2. Active Warnings
+  if (summary.warnings.length > 0) {
+    el.warningsCard.classList.remove('hidden');
+    el.warningsCount.textContent = String(summary.warnings.length);
+    el.warningsList.innerHTML = summary.warnings
+      .map(
+        (w) => `
+          <div class="warning-item sev-${w.severity}" data-pt-idx="${w.pointIndex}">
+            <div class="warning-icon">${w.icon}</div>
+            <div class="warning-body">
+              <div class="warning-title">${escapeHtml(w.title)}</div>
+              <div class="warning-meta">
+                ${escapeHtml(w.placeName)}${w.endPlace && w.endPlace !== w.placeName ? ` → ${escapeHtml(w.endPlace)}` : ''}
+                • ok. ${formatClock(w.etaMs)} (${w.distanceKm} km)
+                <br/>${escapeHtml(w.detail)}
+              </div>
+            </div>
+          </div>
+        `
+      )
+      .join('');
+
+    el.warningsList.querySelectorAll('.warning-item').forEach((item) => {
+      item.addEventListener('click', () => {
+        const idx = parseInt(item.dataset.ptIdx, 10);
+        selectCheckpoint(idx, true);
+      });
+    });
+  } else {
+    el.warningsCard.classList.add('hidden');
+  }
+
+  // 3. Departure Optimizer (±3h)
+  const sug = departureOptions.suggestedSlot;
+  el.optimizerCallout.className = `optimizer-callout ${departureOptions.hasBetterInWindow ? 'better' : 'optimal'}`;
+  el.optimizerCallout.innerHTML = `
+    <div class="optimizer-callout-text">
+      <div><strong>${escapeHtml(departureOptions.headline)}</strong></div>
+      <div class="optimizer-callout-sub">${escapeHtml(departureOptions.subtext)}</div>
+    </div>
+    ${
+      sug
+        ? `<button type="button" id="applySuggestedBtn" class="apply-opt-btn">Wybierz ${formatClock(sug.departureMs)}</button>`
+        : ''
+    }
+  `;
+
+  const applyBtn = document.getElementById('applySuggestedBtn');
+  if (applyBtn && sug) {
+    applyBtn.addEventListener('click', () => {
+      applyDepartureEvaluation(sug.departureMs);
+    });
+  }
+
+  el.optimizerStrip.innerHTML = departureOptions.slots
+    .map(
+      (slot, i) => `
+        <button class="opt-slot ${slot.isSelected ? 'selected' : ''}" data-slot-idx="${i}">
+          ${slot.isBest ? '<span class="opt-best-tag">Najlepszy</span>' : ''}
+          <div class="opt-offset">${escapeHtml(slot.offsetLabel)}</div>
+          <div class="opt-time">${formatClock(slot.departureMs)}</div>
+          <div class="opt-icon">${slot.icon}</div>
+          <div class="opt-score sev-${slot.maxSeverity}">${slot.score}/100</div>
+          <div class="opt-rain">${slot.totalPrecip > 0.2 ? `${slot.totalPrecip.toFixed(1)} mm` : 'Sucho'}</div>
+        </button>
+      `
+    )
+    .join('');
+
+  el.optimizerStrip.querySelectorAll('.opt-slot').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const slot = departureOptions.slots[parseInt(btn.dataset.slotIdx, 10)];
+      if (slot) {
+        applyDepartureEvaluation(slot.departureMs);
+      }
+    });
+  });
+
+  // 4. Weather Profile Chart
+  renderWeatherChart(el.weatherChart, points, state.selectedPointIndex, (idx) => {
+    selectCheckpoint(idx, true);
+  });
+
+  // 5. Checkpoint Timeline
+  el.timelineList.innerHTML = points
+    .map((pt, idx) => {
+      const w = pt.weather;
+      const rel = describeRelativeWind(w.windDir, pt.bearing);
+      const visText = w.visibility >= 1000 ? `${(w.visibility / 1000).toFixed(0)} km` : `${Math.round(w.visibility)} m`;
+      const stopTag = pt.stopMinutes ? ` • Postój ${pt.stopMinutes} min` : '';
+      const pills = pt.hazard.alerts
+        .slice(0, 2)
+        .map((a) => `<span class="hazard-pill sev-${a.severity}">${a.icon} ${escapeHtml(a.title)}</span>`)
+        .join('');
+
+      return `
+        <div class="timeline-item sev-${pt.hazard.severity} ${idx === state.selectedPointIndex ? 'active' : ''}" data-tl-idx="${idx}">
+          <div class="tl-time-col">
+            <span class="tl-eta">${formatClock(pt.etaMs)}</span>
+            <span class="tl-km">${Math.round(pt.distanceM / 1000)} km</span>
+          </div>
+          <div class="tl-main">
+            <div class="tl-place">${escapeHtml(pt.placeName || 'Punkt trasy')}${stopTag}</div>
+            <div class="tl-desc">${escapeHtml(pt.hazard.wmo.text)}</div>
+            <div class="tl-stats">
+              <span>💧 ${w.precipitation.toFixed(1)} mm/h</span>
+              <span>
+                <i class="wind-arrow" style="transform:rotate(${rel.blowToDeg}deg)">↑</i>${Math.round(w.windSpeed)}/${Math.round(w.windGusts)} km/h
+                <span class="wind-rel-tag ${rel.isCrosswind && w.windGusts >= 45 ? 'cross' : ''}">${rel.relation}</span>
+              </span>
+              <span>👁️ ${visText}</span>
+            </div>
+            ${pills ? `<div class="tl-badges">${pills}</div>` : ''}
+          </div>
+          <div class="tl-weather-col">
+            <span class="tl-icon">${pt.hazard.wmo.icon}</span>
+            <span class="tl-temp">${Math.round(w.temp)}°C</span>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  el.timelineList.querySelectorAll('.timeline-item').forEach((item) => {
+    item.addEventListener('click', () => {
+      const idx = parseInt(item.dataset.tlIdx, 10);
+      selectCheckpoint(idx, true);
+    });
+  });
+}
+
+function selectCheckpoint(index, focusOnMap = true) {
+  if (!state.evaluation) return;
+  state.selectedPointIndex = index;
+
+  // Highlight timeline row
+  el.timelineList.querySelectorAll('.timeline-item').forEach((row, i) => {
+    row.classList.toggle('active', i === index);
+    if (i === index && !focusOnMap) {
+      row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  });
+
+  // Update chart selection indicator
+  renderWeatherChart(el.weatherChart, state.evaluation.points, index, (idx) => {
+    selectCheckpoint(idx, true);
+  });
+
+  if (focusOnMap) {
+    mapManager.focusPoint(index);
+  }
+}
+
+// Settings Modal
+function openSettingsModal() {
+  const s = state.settings;
+  const radio = document.querySelector(`input[name="mapProvider"][value="${s.provider}"]`);
+  if (radio) radio.checked = true;
+  el.googleApiKeyInput.value = s.googleApiKey || '';
+  el.settingShowTraffic.checked = s.showTraffic !== false;
+  el.settingAutoVoice.checked = s.autoVoice !== false;
+  el.settingsModal.classList.remove('hidden');
+}
+
+function closeSettingsModal() {
+  el.settingsModal.classList.add('hidden');
+}
+
+async function handleSaveSettings() {
+  const selectedProvider = document.querySelector('input[name="mapProvider"]:checked')?.value || 'osm';
+  const apiKey = el.googleApiKeyInput.value.trim();
+
+  if (selectedProvider === 'google' && !apiKey) {
+    showBanner('Aby użyć Google Maps Platform, wklej swój klucz API albo wybierz OpenStreetMap.', 'error');
+    el.googleApiKeyInput.focus();
+    return;
+  }
+
+  state.settings.provider = selectedProvider;
+  state.settings.googleApiKey = apiKey;
+  state.settings.showTraffic = el.settingShowTraffic.checked;
+  state.settings.autoVoice = el.settingAutoVoice.checked;
+  saveSettings(state.settings);
+  liveDrive.setVoiceEnabled(state.settings.autoVoice);
+  closeSettingsModal();
+
+  try {
+    await mapManager.configure(state.settings);
+    updateProviderBadge();
+    if (state.origin && state.destination) {
+      // Recalculate route with newly selected provider (e.g., to pull live Google traffic!)
+      planTrip();
+    }
+  } catch (err) {
+    showBanner(err.message, 'error');
+    updateProviderBadge();
+  }
+}
+
+// Event Bindings
+function bindEvents() {
+  attachAutocomplete(el.originInput, el.originDropdown, (place) => {
+    state.origin = place;
+  });
+  attachAutocomplete(el.destInput, el.destDropdown, (place) => {
+    state.destination = place;
+  });
+
+  // Polish Voice Dictation for Origin & Destination (e.g. "IKEA Kraków", "Orlen Piotrków")
+  const bindVoiceButton = (btn, inputEl, targetKey) => {
+    let activeRec = null;
+    btn.addEventListener('click', () => {
+      if (activeRec) {
+        activeRec.stop();
+        activeRec = null;
+        return;
+      }
+      clearBanner();
+      activeRec = startVoiceDictation({
+        onStart: () => {
+          btn.classList.add('listening');
+          btn.textContent = '⏹';
+          inputEl.placeholder = 'Słucham… powiedz nazwę firmy, adres lub miasto';
+        },
+        onResult: async (transcript) => {
+          inputEl.value = transcript;
+          state[targetKey] = null;
+          try {
+            const found = await geocodeSingle(transcript, { useGoogle: mapManager.activeProvider === 'google' });
+            state[targetKey] = found;
+            inputEl.value = found.label;
+            // If both origin & destination are now filled, automatically calculate the route!
+            if (el.originInput.value.trim() && el.destInput.value.trim()) {
+              planTrip();
+            }
+          } catch (err) {
+            showBanner(err.message, 'error');
+          }
+        },
+        onError: (msg) => showBanner(msg, 'error'),
+        onEnd: () => {
+          activeRec = null;
+          btn.classList.remove('listening');
+          btn.textContent = '🎤';
+          inputEl.placeholder =
+            targetKey === 'origin'
+              ? 'Skąd? (miasto, adres lub firma)'
+              : 'Dokąd? (np. IKEA Kraków, adres, firma)';
+        }
+      });
+    });
+  };
+
+  bindVoiceButton(el.originVoiceBtn, el.originInput, 'origin');
+  bindVoiceButton(el.destVoiceBtn, el.destInput, 'destination');
+
+  el.myLocationBtn.addEventListener('click', () => {
+    if (!('geolocation' in navigator)) {
+      showBanner('Przeglądarka nie obsługuje GPS.', 'error');
+      return;
+    }
+    el.myLocationBtn.textContent = '⏳';
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        const name = (await reverseGeocode(lat, lon)) || 'Moja lokalizacja';
+        state.origin = { label: name, lat, lon };
+        el.originInput.value = name;
+        el.myLocationBtn.textContent = '📍';
+      },
+      () => {
+        el.myLocationBtn.textContent = '📍';
+        showBanner('Nie udało się pobrać lokalizacji GPS.', 'error');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  });
+
+  el.swapBtn.addEventListener('click', () => {
+    const tmp = state.origin;
+    state.origin = state.destination;
+    state.destination = tmp;
+    const tmpVal = el.originInput.value;
+    el.originInput.value = el.destInput.value;
+    el.destInput.value = tmpVal;
+  });
+
+  el.addWaypointBtn.addEventListener('click', () => {
+    if (state.waypoints.length >= 4) {
+      showBanner('Możesz dodać maksymalnie 4 przystanki pośrednie.', 'info');
+      return;
+    }
+    state.waypoints.push({ id: waypointSeq++, label: '', lat: null, lon: null, stopMinutes: 20 });
+    renderWaypoints();
+  });
+
+  // Tactile Departure Picker: Day pills
+  el.dayPills.querySelectorAll('.day-pill[data-day-offset]').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      const offsetDays = parseInt(pill.dataset.dayOffset, 10) || 0;
+      const cur = new Date(state.departureMs);
+      const target = new Date();
+      target.setDate(target.getDate() + offsetDays);
+      target.setHours(cur.getHours(), cur.getMinutes(), 0, 0);
+      // If picking Today and chosen hour is already in the past, snap to now
+      if (offsetDays === 0 && target.getTime() < Date.now()) {
+        setDepartureDate(new Date(), true);
+      } else {
+        setDepartureDate(target, true);
+      }
+    });
+  });
+
+  // Custom date input
+  el.departureDateInput.addEventListener('change', () => {
+    if (!el.departureDateInput.value) return;
+    const [y, m, d] = el.departureDateInput.value.split('-').map(Number);
+    const cur = new Date(state.departureMs);
+    const target = new Date(y, m - 1, d, cur.getHours(), cur.getMinutes(), 0, 0);
+    setDepartureDate(target, true);
+  });
+
+  // -30m / +30m stepper buttons
+  el.timeMinusBtn.addEventListener('click', () => {
+    setDepartureDate(new Date(state.departureMs - 30 * 60_000), true);
+  });
+  el.timePlusBtn.addEventListener('click', () => {
+    setDepartureDate(new Date(state.departureMs + 30 * 60_000), true);
+  });
+
+  // Direct time input
+  el.departureTimeInput.addEventListener('change', () => {
+    if (!el.departureTimeInput.value) return;
+    const [hh, mm] = el.departureTimeInput.value.split(':').map(Number);
+    const target = new Date(state.departureMs);
+    target.setHours(hh, mm, 0, 0);
+    setDepartureDate(target, true);
+  });
+
+  // Smooth Time Slider (updates readout + route live!)
+  el.timeSlider.addEventListener('input', () => {
+    const mins = parseInt(el.timeSlider.value, 10) || 0;
+    const target = new Date(state.departureMs);
+    target.setHours(Math.floor(mins / 60), mins % 60, 0, 0);
+    setDepartureDate(target, true);
+  });
+
+  // Quick time-of-day chips
+  document.querySelectorAll('.chip-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.chip-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      if (btn.dataset.quick === 'now') {
+        setDepartureDate(new Date(), true);
+        return;
+      }
+      const hour = parseInt(btn.dataset.quickHour, 10);
+      if (!Number.isNaN(hour)) {
+        const target = new Date(state.departureMs);
+        target.setHours(hour, 0, 0, 0);
+        // If that hour today has already passed, automatically jump to tomorrow at that hour!
+        if (target.getTime() < Date.now() - 60_000) {
+          target.setDate(target.getDate() + 1);
+        }
+        setDepartureDate(target, true);
+      }
+    });
+  });
+
+  // Preset test routes
+  document.querySelectorAll('.preset-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = PRESET_ROUTES[btn.dataset.preset];
+      if (!preset) return;
+      state.origin = { ...preset.origin };
+      state.destination = { ...preset.destination };
+      state.waypoints = [];
+      renderWaypoints();
+      el.originInput.value = preset.origin.label;
+      el.destInput.value = preset.destination.label;
+      planTrip();
+    });
+  });
+
+  el.planRouteBtn.addEventListener('click', planTrip);
+
+  // Enter key submits route
+  [el.originInput, el.destInput].forEach((inp) => {
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        planTrip();
+      }
+    });
+  });
+
+  // Voice Briefing
+  el.speakBriefingBtn.addEventListener('click', () => {
+    if (state.route && state.evaluation) {
+      speakRouteBriefing(state.route, state.evaluation.summary);
+    }
+  });
+
+  // Live Drive Mode
+  el.driveModeBtn.addEventListener('click', () => {
+    if (liveDrive.active) {
+      stopLiveMode();
+    } else {
+      liveDrive.setVoiceEnabled(state.settings.autoVoice);
+      if (liveDrive.start()) {
+        el.liveHud.classList.remove('hidden');
+        el.driveModeBtn.classList.add('active');
+        el.liveVoiceToggle.classList.toggle('active', state.settings.autoVoice);
+        el.liveVoiceToggle.textContent = state.settings.autoVoice ? '🔊 Głos WŁ.' : '🔇 Głos WYŁ.';
+      }
+    }
+  });
+
+  el.liveRerouteBtn.addEventListener('click', async () => {
+    const pos = liveDrive.getLastPosition();
+    if (!pos) {
+      showBanner('Czekam na aktualny sygnał GPS, aby przeliczyć trasę.', 'info');
+      return;
+    }
+    if (!state.destination) {
+      showBanner('Najpierw wpisz lub podyktuj cel podróży.', 'info');
+      return;
+    }
+    liveDrive.setRerouting(true);
+    try {
+      const name = (await reverseGeocode(pos.lat, pos.lon)) || 'Bieżąca pozycja GPS';
+      state.origin = { label: name, lat: pos.lat, lon: pos.lon };
+      el.originInput.value = name;
+      setDepartureDate(new Date(), false);
+      await planTrip();
+    } finally {
+      liveDrive.setRerouting(false);
+    }
+  });
+
+  el.liveVoiceToggle.addEventListener('click', () => {
+    const next = !liveDrive.voiceEnabled;
+    liveDrive.setVoiceEnabled(next);
+    el.liveVoiceToggle.classList.toggle('active', next);
+    el.liveVoiceToggle.textContent = next ? '🔊 Głos WŁ.' : '🔇 Głos WYŁ.';
+  });
+
+  el.liveStopBtn.addEventListener('click', stopLiveMode);
+
+  // Theme Toggle
+  el.themeToggleBtn.addEventListener('click', () => {
+    state.settings.theme = state.settings.theme === 'dark' ? 'light' : 'dark';
+    saveSettings(state.settings);
+    applyTheme(state.settings.theme);
+  });
+
+  // Floating Map Controls
+  el.trafficToggleBtn.addEventListener('click', () => {
+    if (mapManager.activeProvider !== 'google') {
+      openSettingsModal();
+      return;
+    }
+    state.settings.showTraffic = !state.settings.showTraffic;
+    saveSettings(state.settings);
+    mapManager.setTrafficVisible(state.settings.showTraffic);
+    updateProviderBadge();
+  });
+
+  let windOn = true;
+  el.windToggleBtn.addEventListener('click', () => {
+    windOn = !windOn;
+    el.windToggleBtn.classList.toggle('active', windOn);
+    el.windToggleState.textContent = windOn ? 'Wł.' : 'Wył.';
+    mapManager.setWindVisible(windOn);
+  });
+
+  let eventsOn = true;
+  el.eventsToggleBtn.addEventListener('click', () => {
+    eventsOn = !eventsOn;
+    el.eventsToggleBtn.classList.toggle('active', eventsOn);
+    el.eventsToggleState.textContent = eventsOn ? 'Wł.' : 'Wył.';
+    mapManager.setRoadEventsVisible(eventsOn);
+  });
+
+  // Live Radar (auto-refresh every 5 min + 2h cloud movement animation)
+  const radarCtrl = new RadarController(({ active, playing, host, frame, isLatest }) => {
+    if (!active || !frame) {
+      mapManager.setRadarFrame(null, null);
+      el.radarToggleBtn.classList.remove('active');
+      el.radarToggleState.textContent = 'Wył.';
+      el.radarAnimBtn.classList.remove('active');
+      el.radarAnimIcon.textContent = '▶';
+      el.radarAnimLabel.textContent = 'Ruch chmur';
+      return;
+    }
+
+    mapManager.setRadarFrame(host, frame.path);
+    const frameTime = formatClock(frame.time * 1000);
+    el.radarToggleBtn.classList.add('active');
+    el.radarToggleState.textContent = isLatest ? `${frameTime} (na żywo)` : frameTime;
+
+    el.radarAnimBtn.classList.toggle('active', playing);
+    el.radarAnimIcon.textContent = playing ? '⏸' : '▶';
+    el.radarAnimLabel.textContent = playing ? `Ruch ${frameTime}` : 'Ruch chmur';
+  });
+
+  el.radarToggleBtn.addEventListener('click', async () => {
+    if (radarCtrl.active) {
+      radarCtrl.disable();
+    } else {
+      el.radarToggleState.textContent = 'Ładuję…';
+      await radarCtrl.enable();
+    }
+  });
+
+  el.radarAnimBtn.addEventListener('click', async () => {
+    if (radarCtrl.playing) {
+      radarCtrl.stopAnimation(true);
+    } else {
+      el.radarAnimLabel.textContent = 'Ładuję…';
+      await radarCtrl.startAnimation();
+    }
+  });
+
+  const overlayModes = [
+    { id: 'both', label: 'Pogoda + Korki' },
+    { id: 'weather', label: 'Pełna pogoda' },
+    { id: 'traffic', label: 'Same korki' }
+  ];
+  let overlayModeIdx = 0;
+  el.overlayModeBtn.addEventListener('click', () => {
+    overlayModeIdx = (overlayModeIdx + 1) % overlayModes.length;
+    const mode = overlayModes[overlayModeIdx];
+    el.overlayModeState.textContent = mode.label;
+    mapManager.setOverlayMode(mode.id);
+  });
+
+  el.fitRouteBtn.addEventListener('click', () => mapManager.fitRoute());
+
+  // Phone Wi-Fi & QR Modal
+  el.phoneModalBtn.addEventListener('click', async () => {
+    let url = window.location.href.split('#')[0].split('?')[0];
+    try {
+      const res = await fetch('./api/info');
+      if (res.ok) {
+        const info = await res.json();
+        if (info.lanUrl) url = info.lanUrl;
+      }
+    } catch {
+      // static host (e.g. GitHub Pages): keep full current HTTPS URL
+    }
+    el.phoneWifiUrlInput.value = url;
+    el.phoneQrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=6&data=${encodeURIComponent(url)}`;
+    el.phoneModal.classList.remove('hidden');
+  });
+
+  el.closePhoneModalBtn.addEventListener('click', () => el.phoneModal.classList.add('hidden'));
+  el.phoneModal.addEventListener('click', (e) => {
+    if (e.target === el.phoneModal) el.phoneModal.classList.add('hidden');
+  });
+  el.copyWifiUrlBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(el.phoneWifiUrlInput.value);
+      el.copyWifiUrlBtn.textContent = 'Skopiowano ✓';
+      setTimeout(() => (el.copyWifiUrlBtn.textContent = 'Kopiuj'), 1800);
+    } catch {
+      el.phoneWifiUrlInput.select();
+    }
+  });
+
+  // Settings Modal controls
+  el.settingsBtn.addEventListener('click', openSettingsModal);
+  el.providerBadgeBtn.addEventListener('click', openSettingsModal);
+  el.closeSettingsBtn.addEventListener('click', closeSettingsModal);
+  el.settingsModal.addEventListener('click', (e) => {
+    if (e.target === el.settingsModal) closeSettingsModal();
+  });
+  el.toggleKeyVisibilityBtn.addEventListener('click', () => {
+    el.googleApiKeyInput.type = el.googleApiKeyInput.type === 'password' ? 'text' : 'password';
+  });
+  el.clearKeyBtn.addEventListener('click', () => {
+    el.googleApiKeyInput.value = '';
+    const osmRadio = document.querySelector('input[name="mapProvider"][value="osm"]');
+    if (osmRadio) osmRadio.checked = true;
+  });
+  el.saveSettingsBtn.addEventListener('click', handleSaveSettings);
+
+  // Mobile Bottom Sheet Handle (cycle normal -> expanded -> collapsed)
+  el.mobileSheetHandle.addEventListener('click', () => {
+    if (el.sidebar.classList.contains('collapsed')) {
+      el.sidebar.classList.remove('collapsed');
+    } else if (el.sidebar.classList.contains('expanded')) {
+      el.sidebar.classList.remove('expanded');
+      el.sidebar.classList.add('collapsed');
+    } else {
+      el.sidebar.classList.add('expanded');
+    }
+  });
+}
+
+function stopLiveMode() {
+  liveDrive.stop();
+  mapManager.clearCarPosition();
+  el.liveHud.classList.add('hidden');
+  el.driveModeBtn.classList.remove('active');
+}
+
+// Bootstrap
+async function init() {
+  setDepartureDate(new Date());
+  applyTheme(state.settings.theme);
+  bindEvents();
+
+  try {
+    await mapManager.configure(state.settings);
+  } catch (err) {
+    showBanner(err.message, 'error');
+  }
+  updateProviderBadge();
+}
+
+init();

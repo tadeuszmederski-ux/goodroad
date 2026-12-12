@@ -1,0 +1,19 @@
+{
+  "name": "GoodRoad by eko-info — Pogoda na trasie",
+  "short_name": "GoodRoad",
+  "description": "Prognoza pogody i ostrzeżenia drogowe zsynchronizowane z dokładną godziną przejazdu w każdym punkcie trasy.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "lang": "pl",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

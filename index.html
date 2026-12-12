@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="pl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>GoodRoad by eko-info — Pogoda w czasie przejazdu dla kierowców</title>
+  <meta name="description" content="Sprawdź pogodę i ostrzeżenia drogowe wzdłuż planowanej trasy samochodowej dokładnie na godzinę przejazdu w każdym punkcie." />
+  <meta name="theme-color" content="#0b1220" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon.svg" />
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+
+  <!-- Leaflet (OpenStreetMap engine) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="./icons/icon.svg" alt="GoodRoad" class="brand-logo" />
+        <div class="brand-text">
+          <span class="brand-name">GoodRoad <span class="brand-by">by eko-info</span> <span class="brand-ver">v1.1</span></span>
+          <span class="brand-sub">Pogoda na trasie</span>
+        </div>
+      </div>
+
+      <div class="topbar-status">
+        <button id="providerBadgeBtn" class="provider-badge" title="Zmień dostawcę map lub skonfiguruj Google Maps">
+          <span class="status-dot" id="providerDot"></span>
+          <span id="providerBadgeText">OpenStreetMap (Darmowy)</span>
+        </button>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="phoneModalBtn" class="icon-btn" title="Otwórz GoodRoad na telefonie (Wi-Fi + kod QR)">
+          <span class="btn-icon">📱</span>
+          <span class="btn-label">Telefon</span>
+        </button>
+        <button id="driveModeBtn" class="icon-btn" title="Tryb jazdy na żywo (GPS + alerty głosowe)">
+          <span class="btn-icon">🚗</span>
+          <span class="btn-label">Tryb jazdy</span>
+        </button>
+        <button id="themeToggleBtn" class="icon-btn" title="Przełącz tryb nocny / dzienny">
+          <span class="btn-icon" id="themeIcon">☀️</span>
+        </button>
+        <button id="settingsBtn" class="icon-btn icon-btn-accent" title="Ustawienia i Google Maps API (korki na żywo)">
+          <span class="btn-icon">⚙️</span>
+          <span class="btn-label">Google Maps</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Split Layout -->
+    <main class="workspace">
+      <!-- Left Sidebar / Mobile Drawer -->
+      <aside id="sidebar" class="sidebar">
+        <div class="mobile-sheet-handle" id="mobileSheetHandle" aria-label="Rozwiń lub zwiń panel">
+          <div class="handle-bar"></div>
+        </div>
+
+        <div class="sidebar-scroll">
+          <!-- Route Planner Card -->
+          <section class="card planner-card">
+            <div class="route-inputs">
+              <!-- Origin -->
+              <div class="input-group">
+                <span class="point-marker marker-start" title="Start">A</span>
+                <div class="autocomplete-wrap">
+                  <input id="originInput" type="text" placeholder="Skąd? (miasto, adres lub firma)" autocomplete="off" />
+                  <div id="originDropdown" class="autocomplete-list hidden"></div>
+                </div>
+                <button id="originVoiceBtn" class="mini-btn voice-btn" title="Podyktuj głosowo miejsce startu (PL)">🎤</button>
+                <button id="myLocationBtn" class="mini-btn" title="Użyj mojej lokalizacji GPS">📍</button>
+              </div>
+
+              <!-- Dynamic Waypoints -->
+              <div id="waypointsContainer" class="waypoints-list"></div>
+
+              <!-- Destination -->
+              <div class="input-group">
+                <span class="point-marker marker-end" title="Cel">B</span>
+                <div class="autocomplete-wrap">
+                  <input id="destInput" type="text" placeholder="Dokąd? (np. IKEA Kraków, adres, firma)" autocomplete="off" />
+                  <div id="destDropdown" class="autocomplete-list hidden"></div>
+                </div>
+                <button id="destVoiceBtn" class="mini-btn voice-btn" title="Podyktuj głosowo cel (np. nazwa firmy i miasto)">🎤</button>
+                <button id="swapBtn" class="mini-btn" title="Zamień start i cel">⇅</button>
+              </div>
+            </div>
+
+            <div class="planner-controls-row">
+              <button id="addWaypointBtn" class="text-btn">+ Dodaj przystanek / postój</button>
+            </div>
+
+            <!-- Departure Time (Easy Tactile Picker) -->
+            <div class="departure-box">
+              <div class="departure-header-row">
+                <label class="field-label" style="margin:0;">Planowany wyjazd</label>
+                <span id="departureReadout" class="departure-readout">Dziś, --:--</span>
+              </div>
+
+              <!-- Day Selector -->
+              <div class="day-pills" id="dayPills">
+                <button type="button" class="day-pill active" data-day-offset="0">Dziś</button>
+                <button type="button" class="day-pill" data-day-offset="1">Jutro</button>
+                <button type="button" class="day-pill" data-day-offset="2">Pojutrze</button>
+                <label class="day-pill day-pill-custom" title="Wybierz inną datę (do 6 dni naprzód)">
+                  📅 <span id="customDateLabel">Inna</span>
+                  <input id="departureDateInput" type="date" class="hidden-date-input" />
+                </label>
+              </div>
+
+              <!-- Time Stepper + Slider -->
+              <div class="time-stepper-row">
+                <button type="button" id="timeMinusBtn" class="step-btn" title="30 min wcześniej">−30m</button>
+                <input id="departureTimeInput" type="time" step="900" class="time-input-center" />
+                <button type="button" id="timePlusBtn" class="step-btn" title="30 min później">+30m</button>
+              </div>
+
+              <div class="time-slider-wrap">
+                <input id="timeSlider" type="range" min="0" max="1410" step="30" value="720" aria-label="Wybierz godzinę wyjazdu" />
+                <div class="time-slider-ticks">
+                  <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:30</span>
+                </div>
+              </div>
+
+              <div class="quick-time-chips">
+                <button type="button" class="chip-btn active" data-quick="now">Teraz</button>
+                <button type="button" class="chip-btn" data-quick-hour="7">Rano 7:00</button>
+                <button type="button" class="chip-btn" data-quick-hour="12">12:00</button>
+                <button type="button" class="chip-btn" data-quick-hour="16">16:00</button>
+                <button type="button" class="chip-btn" data-quick-hour="20">20:00</button>
+              </div>
+            </div>
+
+            <!-- Primary CTA -->
+            <button id="planRouteBtn" class="primary-btn">
+              <span id="planRouteBtnText">Sprawdź pogodę na trasie</span>
+              <span id="planSpinner" class="spinner hidden"></span>
+            </button>
+
+            <!-- Preset Routes -->
+            <div class="presets-row">
+              <span class="presets-label">Szybki test:</span>
+              <button class="preset-pill" data-preset="waw-zak">Warszawa → Zakopane</button>
+              <button class="preset-pill" data-preset="gda-kra">Gdańsk → Kraków</button>
+              <button class="preset-pill" data-preset="wro-swi">Wrocław → Świnoujście</button>
+            </div>
+
+            <!-- Inline Error / Info Banner -->
+            <div id="statusBanner" class="status-banner hidden"></div>
+          </section>
+
+          <!-- Results Container (shown after route is calculated) -->
+          <div id="resultsContainer" class="results-container hidden">
+            <!-- Summary Hero Card -->
+            <section class="card summary-card" id="summaryCard">
+              <div class="summary-top">
+                <div class="summary-metrics">
+                  <div class="metric-main" id="summaryDuration">—</div>
+                  <div class="metric-sub" id="summaryMeta">—</div>
+                </div>
+                <div class="safety-gauge" id="safetyGauge">
+                  <div class="safety-score" id="safetyScore">—</div>
+                  <div class="safety-label" id="safetyLabel">Ocena</div>
+                </div>
+              </div>
+
+              <div class="summary-headline" id="summaryHeadline"></div>
+              <div class="summary-wind-bar" id="summaryWindBar"></div>
+              <div class="traffic-note hidden" id="trafficNote"></div>
+
+              <!-- Driver Action Buttons -->
+              <div class="nav-actions">
+                <a id="openGoogleMapsLink" class="nav-btn nav-btn-google" target="_blank" rel="noopener noreferrer">
+                  <span>🗺️</span> Nawiguj w Google Maps
+                </a>
+                <a id="openWazeLink" class="nav-btn nav-btn-waze" target="_blank" rel="noopener noreferrer">
+                  <span>🚙</span> Waze
+                </a>
+                <button id="speakBriefingBtn" class="nav-btn nav-btn-voice" title="Odsłuchaj podsumowanie pogody po polsku">
+                  <span>🔊</span> Odsłuchaj
+                </button>
+              </div>
+            </section>
+
+            <!-- Active Warnings Card -->
+            <section class="card warnings-card hidden" id="warningsCard">
+              <div class="card-header">
+                <h3>⚠️ Ostrzeżenia na trasie</h3>
+                <span class="badge-count" id="warningsCount">0</span>
+              </div>
+              <div id="warningsList" class="warnings-list"></div>
+            </section>
+
+            <!-- Speed Cameras & Roadworks Card (auto-loaded) -->
+            <section class="card road-events-card hidden" id="roadEventsCard">
+              <div class="card-header">
+                <h3>📷 Fotoradary i utrudnienia</h3>
+                <span class="card-hint" id="roadEventsStatus">Skanuję trasę…</span>
+              </div>
+              <div id="roadEventsList" class="road-events-list"></div>
+            </section>
+
+            <!-- Departure Optimizer Card (±3h) -->
+            <section class="card optimizer-card" id="optimizerCard">
+              <div class="card-header">
+                <h3>⏱️ Propozycja wyjazdu (±3 h)</h3>
+                <span class="card-hint">Skan co 30 min — kliknij, aby zmienić</span>
+              </div>
+              <div id="optimizerCallout" class="optimizer-callout"></div>
+              <div id="optimizerStrip" class="optimizer-strip"></div>
+            </section>
+
+            <!-- Weather Profile Chart Card -->
+            <section class="card chart-card">
+              <div class="card-header">
+                <h3>📈 Profil pogody i wiatru</h3>
+                <span class="card-hint">Temp., opad i porywy (km/h)</span>
+              </div>
+              <div id="weatherChart" class="weather-chart"></div>
+            </section>
+
+            <!-- Checkpoint Timeline Card -->
+            <section class="card timeline-card">
+              <div class="card-header">
+                <h3>🛣️ Pogoda punkt po punkcie</h3>
+                <span class="card-hint">Dopasowana do godziny przejazdu</span>
+              </div>
+              <div id="timelineList" class="timeline-list"></div>
+            </section>
+          </div>
+
+          <!-- Empty State (initial) -->
+          <section id="emptyState" class="card empty-state">
+            <div class="empty-icon">🌦️🛣️</div>
+            <h2>Pogoda dokładnie na godzinę Twojego przejazdu</h2>
+            <p>
+              Wpisz trasę albo kliknij jedną z przykładowych tras powyżej. GoodRoad wyznaczy trasę, podzieli ją na odcinki i sprawdzi prognozę z europejskich modeli <strong>Open-Meteo</strong> dokładnie na moment dotarcia do każdego punktu.
+            </p>
+            <ul class="feature-list">
+              <li>✅ Ostrzeżenia o <strong>gołoledzi, ulewach, burzach, mgle i bocznym wietrze</strong></li>
+              <li>✅ <strong>Porównanie godzin wyjazdu</strong> — sprawdź, czy przesunięcie ominie złą pogodę</li>
+              <li>✅ Gotowe pod <strong>Google Maps Platform</strong> (korki na żywo) + działa od razu za darmo na OpenStreetMap</li>
+              <li>✅ Jednym kliknięciem uruchamiasz nawigację w <strong>Google Maps</strong> (działa z Android Auto)</li>
+            </ul>
+          </section>
+        </div>
+      </aside>
+
+      <!-- Map Area -->
+      <section class="map-stage">
+        <!-- Live Drive Mode HUD -->
+        <div id="liveHud" class="live-hud hidden">
+          <div class="live-hud-left">
+            <span class="live-pulse"></span>
+            <div>
+              <div class="live-hud-title" id="liveHudTitle">Tryb jazdy GPS aktywny</div>
+              <div class="live-hud-sub" id="liveHudSub">Szukanie sygnału GPS…</div>
+            </div>
+          </div>
+          <div class="live-hud-actions">
+            <button id="liveRerouteBtn" class="hud-btn" title="Przelicz trasę i pogodę z bieżącej pozycji GPS">🔄 Przelicz</button>
+            <button id="liveVoiceToggle" class="hud-btn active" title="Automatyczne komunikaty głosowe">🔊 Głos WŁ.</button>
+            <button id="liveStopBtn" class="hud-btn hud-btn-stop">✕ Zakończ</button>
+          </div>
+        </div>
+
+        <!-- Map Containers (OSM Leaflet + Google Maps) -->
+        <div id="osmMapEl" class="map-canvas"></div>
+        <div id="googleMapEl" class="map-canvas hidden"></div>
+
+        <!-- Floating Map Controls -->
+        <div class="map-floating-controls">
+          <button id="trafficToggleBtn" class="map-pill-btn" title="Przełącz warstwę korków na żywo">
+            🚦 Korki: <strong id="trafficToggleState">Wył.</strong>
+          </button>
+          <button id="windToggleBtn" class="map-pill-btn active" title="Pokazuj strzałki kierunku i porywy wiatru na punktach trasy">
+            💨 Wiatr: <strong id="windToggleState">Wł.</strong>
+          </button>
+          <button id="eventsToggleBtn" class="map-pill-btn active" title="Fotoradary stacjonarne, OPP i roboty drogowe przy trasie (OSM)">
+            📷 Radary/utr.: <strong id="eventsToggleState">Wł.</strong>
+          </button>
+          <button id="radarToggleBtn" class="map-pill-btn" title="Radar opadów na żywo (auto-aktualizacja co 5 min, RainViewer zoom ≤ 7)">
+            🌧️ Radar: <strong id="radarToggleState">Wył.</strong>
+          </button>
+          <button id="radarAnimBtn" class="map-pill-btn" title="Pokaż animację przemieszczania się chmur z ostatnich 2 godzin">
+            <span id="radarAnimIcon">▶</span> <strong id="radarAnimLabel">Ruch chmur</strong>
+          </button>
+          <button id="overlayModeBtn" class="map-pill-btn" title="Zmień sposób rysowania trasy, aby lepiej widzieć korki lub pogodę">
+            🛣️ Trasa: <strong id="overlayModeState">Pogoda + Korki</strong>
+          </button>
+          <button id="fitRouteBtn" class="map-pill-btn hidden" title="Pokaż całą trasę na mapie">
+            🎯 Cała trasa
+          </button>
+        </div>
+
+        <!-- Hazard Color Legend -->
+        <div class="map-legend">
+          <span class="legend-title">Pogoda:</span>
+          <span class="legend-item"><i class="dot dot-ok"></i>Dobre</span>
+          <span class="legend-item"><i class="dot dot-caution"></i>Uwaga</span>
+          <span class="legend-item"><i class="dot dot-warning"></i>Trudne</span>
+          <span class="legend-item"><i class="dot dot-danger"></i>Groźne</span>
+          <span class="legend-sep">|</span>
+          <span class="legend-item">🚦 Korki na jezdni</span>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Phone Wi-Fi & QR Modal -->
+  <div id="phoneModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="phoneModalTitle">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="modal-header">
+        <h2 id="phoneModalTitle">📱 Otwórz GoodRoad na Pixel 9 Pro (Wi-Fi)</h2>
+        <button id="closePhoneModalBtn" class="mini-btn" aria-label="Zamknij">✕</button>
+      </div>
+      <div class="modal-body phone-modal-body">
+        <p class="phone-lead">
+          Zeskanuj kod QR aparatem w telefonie (podłączonym do tego samego Wi-Fi co ten komputer) albo wpisz poniższy adres w Chrome:
+        </p>
+        <div class="qr-box">
+          <img id="phoneQrImg" alt="Kod QR GoodRoad Wi-Fi" width="190" height="190" />
+        </div>
+        <div class="wifi-url-row">
+          <input id="phoneWifiUrlInput" type="text" readonly value="http://localhost:8080" />
+          <button id="copyWifiUrlBtn" class="secondary-btn">Kopiuj</button>
+        </div>
+        <div class="phone-tips">
+          <div>💡 <strong>Dodaj na ekran główny:</strong> w Chrome na Pixelu kliknij <strong>⋮ → Dodaj do ekranu głównego</strong>.</div>
+          <div>🔑 <strong>Klucz Google Maps na telefonie:</strong> wklej go raz w <strong>⚙️ Google Maps</strong> na telefonie (zapisuje się w pamięci przeglądarki telefonu).</div>
+          <div>🛡️ <strong>Gdy strona się nie otwiera z telefonu:</strong> zezwól w Zaporze Windows na dostęp Pythona do sieci prywatnej (port <code>8080</code>).</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings & Google Maps API Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settingsTitle">⚙️ Ustawienia map i korków Google Maps</h2>
+        <button id="closeSettingsBtn" class="mini-btn" aria-label="Zamknij">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="setting-block">
+          <label class="field-label">Dostawca mapy i trasowania</label>
+          <div class="provider-cards">
+            <label class="provider-option" id="optOsm">
+              <input type="radio" name="mapProvider" value="osm" />
+              <div>
+                <strong>OpenStreetMap + OSRM</strong>
+                <p>100% darmowe, bez klucza i rejestracji. Bez korków na żywo.</p>
+              </div>
+            </label>
+            <label class="provider-option" id="optGoogle">
+              <input type="radio" name="mapProvider" value="google" />
+              <div>
+                <strong>Google Maps Platform (Zalecane)</strong>
+                <p>Mapa Google, warstwa korków na żywo i prognozowane korki w czasie trasy.</p>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <label for="googleApiKeyInput" class="field-label">Klucz Google Maps API</label>
+          <div class="api-key-row">
+            <input id="googleApiKeyInput" type="password" placeholder="AIzaSy..." autocomplete="off" />
+            <button id="toggleKeyVisibilityBtn" class="mini-btn" title="Pokaż/ukryj klucz">👁️</button>
+          </div>
+          <p class="setting-help">
+            Klucz zapisywany jest wyłącznie lokalnie w Twojej przeglądarce (<code>localStorage</code>).
+          </p>
+        </div>
+
+        <div class="setting-block setting-checkboxes">
+          <label class="checkbox-row">
+            <input type="checkbox" id="settingShowTraffic" checked />
+            <span>Pokazuj warstwę korków na żywo na mapie Google</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="settingAutoVoice" checked />
+            <span>Automatyczne ostrzeżenia głosowe (PL) w Trybie jazdy GPS</span>
+          </label>
+        </div>
+
+        <!-- Step-by-step 0 zł Google Cloud Guide -->
+        <details class="guide-box" open>
+          <summary>📘 Jak zdobyć darmowy klucz Google Maps i zablokować koszty na 0 zł?</summary>
+          <ol class="guide-steps">
+            <li>Wejdź na <a href="https://console.cloud.google.com/google/maps-apis/overview" target="_blank" rel="noopener">Google Cloud Console (Maps Platform)</a> i utwórz nowy projekt, np. <code>GoodRoad</code>.</li>
+            <li>W zakładce <strong>APIs &amp; Services → Library</strong> włącz 3 usługi:
+              <strong>Maps JavaScript API</strong> (10 000 darmowych/mies.),
+              <strong>Routes API</strong> (5 000 darmowych tras z korkami/mies.) oraz opcjonalnie <strong>Directions API</strong>.
+            </li>
+            <li>W <strong>Credentials → Create Credentials → API Key</strong> skopiuj wygenerowany klucz i wklej go powyżej.</li>
+            <li><strong>Twarda blokada 0 zł (ważne!):</strong> wejdź w <strong>APIs &amp; Services → Enabled APIs → [wybrane API] → Quotas</strong> i ustaw limit dzienny np. <strong>100 zapytań / dzień</strong> (max 3 000/mies. — zawsze poniżej darmowego progu, zero ryzyka opłat).</li>
+            <li>W ustawieniach klucza (<em>Application restrictions → Websites</em>) ogranicz go do <code>http://localhost:8080/*</code> (lub adresu Twojej strony).</li>
+          </ol>
+        </details>
+      </div>
+
+      <div class="modal-footer">
+        <span class="modal-version">GoodRoad by eko-info • v1.1</span>
+        <div class="modal-footer-btns">
+          <button id="clearKeyBtn" class="secondary-btn">Usuń klucz</button>
+          <button id="saveSettingsBtn" class="primary-btn">Zapisz ustawienia</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
