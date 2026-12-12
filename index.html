@@ -283,43 +283,48 @@
         <div id="osmMapEl" class="map-canvas"></div>
         <div id="googleMapEl" class="map-canvas hidden"></div>
 
-        <!-- Floating Map Controls -->
-        <div class="map-floating-controls">
-          <button id="trafficToggleBtn" class="map-pill-btn" title="Przełącz warstwę korków na żywo">
-            🚦 Korki: <strong id="trafficToggleState">Wył.</strong>
+        <!-- Live Map Status Toast & Active Radar Clock -->
+        <div id="mapToast" class="map-toast hidden"></div>
+        <div id="radarClockBadge" class="radar-clock-badge hidden">🌧️ Radar: --:--</div>
+
+        <!-- Layer Controls (Top-Right: Compact Icon-Only Stack, zero blur smearing) -->
+        <div class="map-layers-stack">
+          <button id="trafficToggleBtn" class="map-fab" title="Korki na żywo (Google Maps)" aria-label="Korki na żywo">
+            🚦
           </button>
-          <button id="windToggleBtn" class="map-pill-btn active" title="Pokazuj strzałki kierunku i porywy wiatru na punktach trasy">
-            💨 Wiatr: <strong id="windToggleState">Wł.</strong>
+          <button id="windToggleBtn" class="map-fab active" title="Wiatr (kierunek i porywy na trasie)" aria-label="Wiatr na trasie">
+            💨
           </button>
-          <button id="eventsToggleBtn" class="map-pill-btn active" title="Roboty drogowe i utrudnienia przy trasie (OSM)">
-            🚧 Utrudnienia: <strong id="eventsToggleState">Wł.</strong>
+          <button id="eventsToggleBtn" class="map-fab active" title="Utrudnienia i roboty drogowe (OSM)" aria-label="Utrudnienia drogowe">
+            🚧
           </button>
-          <button id="radarToggleBtn" class="map-pill-btn" title="Radar opadów na żywo (auto-aktualizacja co 5 min, RainViewer zoom ≤ 7)">
-            🌧️ Radar: <strong id="radarToggleState">Wył.</strong>
+          <button id="radarToggleBtn" class="map-fab" title="Radar opadów na żywo (auto-odświeżanie co 5 min)" aria-label="Radar opadów">
+            🌧️
           </button>
-          <button id="radarAnimBtn" class="map-pill-btn" title="Pokaż animację przemieszczania się chmur z ostatnich 2 godzin">
-            <span id="radarAnimIcon">▶</span> <strong id="radarAnimLabel">Ruch chmur</strong>
+          <button id="radarAnimBtn" class="map-fab" title="Animacja ruchu chmur (ostatnie 2 h)" aria-label="Ruch chmur">
+            <span id="radarAnimIcon">▶</span>
           </button>
-          <button id="overlayModeBtn" class="map-pill-btn" title="Zmień sposób rysowania trasy, aby lepiej widzieć korki lub pogodę">
-            🛣️ Trasa: <strong id="overlayModeState">Pogoda + Korki</strong>
-          </button>
-          <button id="centerMeBtn" class="map-pill-btn" title="Wycentruj i przybliż mapę do Twojej aktualnej lokalizacji GPS">
-            📍 <strong id="centerMeLabel">Centruj</strong>
-          </button>
-          <button id="fitRouteBtn" class="map-pill-btn hidden" title="Pokaż całą trasę na mapie">
-            🎯 Cała trasa
+          <button id="overlayModeBtn" class="map-fab" title="Styl trasy: Pogoda + Korki / Pełna pogoda / Same korki" aria-label="Styl trasy">
+            🛣️
           </button>
         </div>
 
-        <!-- Hazard Color Legend -->
+        <!-- View & GPS Controls (Bottom-Right: Right under thumb like Google Maps!) -->
+        <div class="map-nav-stack">
+          <button id="fitRouteBtn" class="map-fab map-fab-lg hidden" title="Pokaż całą trasę" aria-label="Cała trasa">
+            🎯
+          </button>
+          <button id="centerMeBtn" class="map-fab map-fab-lg" title="Centruj na moją lokalizację GPS" aria-label="Centruj na GPS">
+            📍
+          </button>
+        </div>
+
+        <!-- Hazard Color Legend (Bottom-Left) -->
         <div class="map-legend">
-          <span class="legend-title">Pogoda:</span>
           <span class="legend-item"><i class="dot dot-ok"></i>Dobre</span>
           <span class="legend-item"><i class="dot dot-caution"></i>Uwaga</span>
           <span class="legend-item"><i class="dot dot-warning"></i>Trudne</span>
           <span class="legend-item"><i class="dot dot-danger"></i>Groźne</span>
-          <span class="legend-sep">|</span>
-          <span class="legend-item">🚦 Korki na jezdni</span>
         </div>
       </section>
     </main>

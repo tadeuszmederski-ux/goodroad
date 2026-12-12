@@ -117,21 +117,16 @@ const el = {
 
   osmMapEl: document.getElementById('osmMapEl'),
   googleMapEl: document.getElementById('googleMapEl'),
+  mapToast: document.getElementById('mapToast'),
+  radarClockBadge: document.getElementById('radarClockBadge'),
   trafficToggleBtn: document.getElementById('trafficToggleBtn'),
-  trafficToggleState: document.getElementById('trafficToggleState'),
   windToggleBtn: document.getElementById('windToggleBtn'),
-  windToggleState: document.getElementById('windToggleState'),
   eventsToggleBtn: document.getElementById('eventsToggleBtn'),
-  eventsToggleState: document.getElementById('eventsToggleState'),
   radarToggleBtn: document.getElementById('radarToggleBtn'),
-  radarToggleState: document.getElementById('radarToggleState'),
   radarAnimBtn: document.getElementById('radarAnimBtn'),
   radarAnimIcon: document.getElementById('radarAnimIcon'),
-  radarAnimLabel: document.getElementById('radarAnimLabel'),
   overlayModeBtn: document.getElementById('overlayModeBtn'),
-  overlayModeState: document.getElementById('overlayModeState'),
   centerMeBtn: document.getElementById('centerMeBtn'),
-  centerMeLabel: document.getElementById('centerMeLabel'),
   fitRouteBtn: document.getElementById('fitRouteBtn'),
 
   liveHud: document.getElementById('liveHud'),
@@ -213,6 +208,16 @@ function applyTheme(theme) {
   mapManager.setTheme(theme);
 }
 
+let mapToastTimer = null;
+function showMapToast(text) {
+  el.mapToast.textContent = text;
+  el.mapToast.classList.remove('hidden');
+  clearTimeout(mapToastTimer);
+  mapToastTimer = setTimeout(() => {
+    el.mapToast.classList.add('hidden');
+  }, 1900);
+}
+
 function updateProviderBadge() {
   const isGoogle = mapManager.activeProvider === 'google';
   el.providerDot.classList.toggle('google', isGoogle);
@@ -221,10 +226,8 @@ function updateProviderBadge() {
   if (isGoogle) {
     const on = state.settings.showTraffic;
     el.trafficToggleBtn.classList.toggle('active', on);
-    el.trafficToggleState.textContent = on ? 'Wł.' : 'Wył.';
   } else {
     el.trafficToggleBtn.classList.remove('active');
-    el.trafficToggleState.textContent = 'Google API';
   }
 }
 
@@ -1089,7 +1092,7 @@ function bindEvents() {
     applyTheme(state.settings.theme);
   });
 
-  // Floating Map Controls
+  // Floating Icon-Only Map Controls
   el.trafficToggleBtn.addEventListener('click', () => {
     if (mapManager.activeProvider !== 'google') {
       openSettingsModal();
@@ -1099,51 +1102,57 @@ function bindEvents() {
     saveSettings(state.settings);
     mapManager.setTrafficVisible(state.settings.showTraffic);
     updateProviderBadge();
+    showMapToast(state.settings.showTraffic ? '🚦 Korki Google: Włączone' : '🚦 Korki Google: Wyłączone');
   });
 
   let windOn = true;
   el.windToggleBtn.addEventListener('click', () => {
     windOn = !windOn;
     el.windToggleBtn.classList.toggle('active', windOn);
-    el.windToggleState.textContent = windOn ? 'Wł.' : 'Wył.';
     mapManager.setWindVisible(windOn);
+    showMapToast(windOn ? '💨 Wiatr na trasie: Włączony' : '💨 Wiatr na trasie: Ukryty');
   });
 
   let eventsOn = true;
   el.eventsToggleBtn.addEventListener('click', () => {
     eventsOn = !eventsOn;
     el.eventsToggleBtn.classList.toggle('active', eventsOn);
-    el.eventsToggleState.textContent = eventsOn ? 'Wł.' : 'Wył.';
     mapManager.setRoadEventsVisible(eventsOn);
+    showMapToast(eventsOn ? '🚧 Utrudnienia: Włączone' : '🚧 Utrudnienia: Ukryte');
   });
 
   // Live Radar (auto-refresh every 5 min + 2h cloud movement animation)
   const radarCtrl = new RadarController(({ active, playing, host, frame, isLatest }) => {
     if (!active || !frame) {
       mapManager.setRadarFrame(null, null);
-      el.radarToggleBtn.classList.remove('active');
-      el.radarToggleState.textContent = 'Wył.';
-      el.radarAnimBtn.classList.remove('active');
+      el.radarToggleBtn.classList.remove('active', 'loading');
+      el.radarAnimBtn.classList.remove('active', 'loading');
       el.radarAnimIcon.textContent = '▶';
-      el.radarAnimLabel.textContent = 'Ruch chmur';
+      el.radarClockBadge.classList.add('hidden');
       return;
     }
 
     mapManager.setRadarFrame(host, frame.path);
     const frameTime = formatClock(frame.time * 1000);
+    el.radarToggleBtn.classList.remove('loading');
     el.radarToggleBtn.classList.add('active');
-    el.radarToggleState.textContent = isLatest ? `${frameTime} (na żywo)` : frameTime;
-
+    el.radarAnimBtn.classList.remove('loading');
     el.radarAnimBtn.classList.toggle('active', playing);
     el.radarAnimIcon.textContent = playing ? '⏸' : '▶';
-    el.radarAnimLabel.textContent = playing ? `Ruch ${frameTime}` : 'Ruch chmur';
+
+    el.radarClockBadge.classList.remove('hidden');
+    el.radarClockBadge.textContent = playing
+      ? `🌧️ Ruch chmur: ${frameTime}`
+      : `🌧️ Radar: ${frameTime}${isLatest ? ' (na żywo)' : ''}`;
   });
 
   el.radarToggleBtn.addEventListener('click', async () => {
     if (radarCtrl.active) {
       radarCtrl.disable();
+      showMapToast('🌧️ Radar opadów: Wyłączony');
     } else {
-      el.radarToggleState.textContent = 'Ładuję…';
+      el.radarToggleBtn.classList.add('loading');
+      showMapToast('🌧️ Ładuję radar opadów…');
       await radarCtrl.enable();
     }
   });
@@ -1151,8 +1160,10 @@ function bindEvents() {
   el.radarAnimBtn.addEventListener('click', async () => {
     if (radarCtrl.playing) {
       radarCtrl.stopAnimation(true);
+      showMapToast('⏸ Zatrzymano animację chmur');
     } else {
-      el.radarAnimLabel.textContent = 'Ładuję…';
+      el.radarAnimBtn.classList.add('loading');
+      showMapToast('▶ Animacja ruchu chmur (2 h)');
       await radarCtrl.startAnimation();
     }
   });
@@ -1166,8 +1177,8 @@ function bindEvents() {
   el.overlayModeBtn.addEventListener('click', () => {
     overlayModeIdx = (overlayModeIdx + 1) % overlayModes.length;
     const mode = overlayModes[overlayModeIdx];
-    el.overlayModeState.textContent = mode.label;
     mapManager.setOverlayMode(mode.id);
+    showMapToast(`🛣️ Trasa: ${mode.label}`);
   });
 
   el.centerMeBtn.addEventListener('click', () => {
@@ -1175,30 +1186,36 @@ function bindEvents() {
     if (known) {
       mapManager.setCarPosition(known.lat, known.lon);
       mapManager.centerOn(known.lat, known.lon, 13);
+      showMapToast('📍 Wycentrowano na Twoją pozycję');
       return;
     }
     if (!('geolocation' in navigator)) {
       showBanner('Przeglądarka nie obsługuje GPS.', 'error');
       return;
     }
-    el.centerMeLabel.textContent = 'Szukam…';
+    el.centerMeBtn.classList.add('loading');
+    showMapToast('📍 Szukam pozycji GPS…');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = pos.coords.latitude;
         const lon = pos.coords.longitude;
         mapManager.setCarPosition(lat, lon);
         mapManager.centerOn(lat, lon, 13);
-        el.centerMeLabel.textContent = 'Centruj';
+        el.centerMeBtn.classList.remove('loading');
+        showMapToast('📍 Wycentrowano na Twoją pozycję');
       },
       () => {
-        el.centerMeLabel.textContent = 'Centruj';
-        showBanner('Nie udało się pobrać lokalizacji GPS. Sprawdź zgodę na lokalizację.', 'error');
+        el.centerMeBtn.classList.remove('loading');
+        showMapToast('⚠️ Brak dostępu do GPS');
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
   });
 
-  el.fitRouteBtn.addEventListener('click', () => mapManager.fitRoute());
+  el.fitRouteBtn.addEventListener('click', () => {
+    mapManager.fitRoute();
+    showMapToast('🎯 Widok całej trasy');
+  });
 
   // Phone Wi-Fi & QR Modal (with optional client-side #gkey= transfer so user never retypes API key on phone!)
   let phoneBaseUrl = window.location.href.split('#')[0].split('?')[0];
