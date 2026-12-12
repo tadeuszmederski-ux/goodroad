@@ -110,8 +110,11 @@ export async function reverseGeocode(lat, lon) {
   if (reverseCache.has(key)) return reverseCache.get(key);
 
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
     const url = `https://photon.komoot.io/reverse?lat=${lat}&lon=${lon}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
     if (res.ok) {
       const data = await res.json();
       const p = data?.features?.[0]?.properties;
@@ -124,17 +127,21 @@ export async function reverseGeocode(lat, lon) {
       }
     }
   } catch {
-    // ignore
+    // ignore timeout / network error
   }
   return null;
 }
 
 export async function enrichCheckpointNames(checkpoints) {
-  // Name intermediate checkpoints cleanly in parallel (Photon handles light bursts well)
+  // Name intermediate checkpoints cleanly in parallel without blanking existing fallback labels
   const tasks = checkpoints.map(async (cp) => {
-    if (cp.placeName) return cp;
+    if (cp.kind !== 'route' && cp.placeName) return cp;
     const name = await reverseGeocode(cp.lat, cp.lon);
-    cp.placeName = name ? `Ok. ${name}` : `${Math.round(cp.distanceM / 1000)} km trasy`;
+    if (name) {
+      cp.placeName = `Ok. ${name}`;
+    } else if (!cp.placeName) {
+      cp.placeName = `${Math.round(cp.distanceM / 1000)} km trasy`;
+    }
     return cp;
   });
   await Promise.all(tasks);

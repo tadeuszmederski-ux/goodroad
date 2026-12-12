@@ -14,7 +14,7 @@ import {
   windDirLabel
 } from './config.js';
 import { enrichCheckpointNames, geocodeSingle, reverseGeocode, searchPlaces } from './geocoding.js';
-import { buildNavigationLinks, calculateRoute, sampleRouteCheckpoints } from './routing.js';
+import { buildNavigationLinks, calculateRoute, resetGoogleRoutesCache, sampleRouteCheckpoints } from './routing.js';
 import { fetchRoadEventsAlongRoute } from './roadEvents.js';
 import { computeDepartureOptions, evaluateRouteAtDeparture, fetchBatchWeather } from './weather.js';
 import { MapManager } from './maps/mapManager.js';
@@ -448,23 +448,30 @@ async function planTrip() {
     const route = await calculateRoute(stops, state.departureMs, state.settings);
     state.route = route;
 
-    // 3. Sample route checkpoints + fetch Open-Meteo batch forecast + reverse-geocode checkpoint names
+    // 3. Sample route checkpoints + fetch Open-Meteo batch forecast immediately (don't block on town names!)
     setLoading(true, 'Pobieram prognozę na trasie…');
     const checkpoints = sampleRouteCheckpoints(route);
+    checkpoints.forEach((cp) => {
+      if (!cp.placeName) cp.placeName = `${Math.round(cp.distanceM / 1000)} km trasy`;
+    });
 
-    const [weatherSeries] = await Promise.all([
-      fetchBatchWeather(checkpoints),
-      enrichCheckpointNames(checkpoints)
-    ]);
+    const weatherSeries = await fetchBatchWeather(checkpoints);
 
     state.checkpoints = checkpoints;
     state.weatherSeries = weatherSeries;
 
-    // 4. Evaluate weather at chosen departure time + compare alternative departure windows
+    // 4. Evaluate and render IMMEDIATELY (< 1s total!)
     applyDepartureEvaluation(state.departureMs, true);
     el.fitRouteBtn.classList.remove('hidden');
 
-    // 5. Auto-load speed cameras (fotoradary / OPP) and roadworks along route in background
+    // 5. Enrich intermediate town names & roadworks asynchronously in background
+    const activeCheckpoints = checkpoints;
+    enrichCheckpointNames(activeCheckpoints).then(() => {
+      if (state.checkpoints === activeCheckpoints && state.evaluation) {
+        applyDepartureEvaluation(state.departureMs, false);
+      }
+    });
+
     loadRoadEventsForRoute(route);
   } catch (err) {
     console.error(err);
@@ -481,7 +488,7 @@ async function loadRoadEventsForRoute(route) {
   mapManager.renderRoadEvents([]);
   liveDrive.setRoadEvents([]);
   el.roadEventsCard.classList.remove('hidden');
-  el.roadEventsStatus.textContent = 'Szukam fotoradarów i robót…';
+  el.roadEventsStatus.textContent = 'Szukam utrudnień…';
   el.roadEventsList.innerHTML = '';
 
   try {
@@ -491,12 +498,11 @@ async function loadRoadEventsForRoute(route) {
     mapManager.renderRoadEvents(res.all);
     liveDrive.setRoadEvents(res.all);
 
-    const camCount = res.cameras.length;
     const workCount = res.roadworks.length;
-    el.roadEventsStatus.textContent = `${camCount} fot. • ${workCount} utr. (OSM)`;
+    el.roadEventsStatus.textContent = `${workCount} utr. (OSM)`;
 
     if (res.all.length === 0) {
-      el.roadEventsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Brak zapisanych fotoradarów i robót OSM bezpośrednio na tej trasie.</div>`;
+      el.roadEventsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Brak zgłoszonych robót drogowych OSM bezpośrednio na tej trasie.</div>`;
       return;
     }
 
@@ -797,6 +803,7 @@ async function handleSaveSettings() {
   state.settings.googleApiKey = apiKey;
   state.settings.showTraffic = el.settingShowTraffic.checked;
   state.settings.autoVoice = el.settingAutoVoice.checked;
+  resetGoogleRoutesCache();
   saveSettings(state.settings);
   liveDrive.setVoiceEnabled(state.settings.autoVoice);
   closeSettingsModal();
@@ -1263,6 +1270,15 @@ async function init() {
   setDepartureDate(new Date());
   applyTheme(state.settings.theme);
   bindEvents();
+
+  // If Google Maps rejects the API key / referrer ("Ups! Coś poszło nie tak"), auto-fallback cleanly to OSM
+  window.gm_authFailure = () => {
+    showBanner(
+      'Google Maps odrzuciło klucz na tym adresie — przełączam tymczasowo na OpenStreetMap. Sprawdź w Google Cloud, czy klucz ma dostęp do tego adresu i brak literówek.',
+      'error'
+    );
+    mapManager.configure({ ...state.settings, provider: 'osm' }).then(() => updateProviderBadge());
+  };
 
   try {
     await mapManager.configure(state.settings);

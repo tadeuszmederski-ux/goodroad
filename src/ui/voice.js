@@ -265,20 +265,6 @@ export class LiveDriveController {
       this.onHudUpdate(title, sub, upcomingHazardPt.hazard.severity);
     }
 
-    // Check for nearby speed camera within 1.1 km
-    if (this.voiceEnabled && this.roadEvents.length > 0) {
-      for (const ev of this.roadEvents) {
-        if (ev.kind !== 'camera' && ev.kind !== 'opp') continue;
-        const dCam = haversineMeters(lat, lon, ev.lat, ev.lon);
-        if (dCam <= 1100 && !this.announcedKeys.has(ev.id)) {
-          this.announcedKeys.add(ev.id);
-          const distM = Math.max(100, Math.round(dCam / 100) * 100);
-          speakPolish(`Uwaga, za około ${distM} metrów ${ev.title}.`);
-          break;
-        }
-      }
-    }
-
     // Announce automatically once when within 30 km of a warning/danger checkpoint
     const announceKey = `${upcomingHazardPt.index}-${topAlert.code}`;
     if (this.voiceEnabled && distToHazardKm <= 30 && !this.announcedKeys.has(announceKey)) {

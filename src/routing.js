@@ -1,6 +1,11 @@
 // Unified Routing Engine: OpenStreetMap (OSRM) + Google Maps Platform (Routes API v2 / Directions fallback)
 
 const EARTH_R = 6371000;
+let googleRoutesBlockedForKey = null;
+
+export function resetGoogleRoutesCache() {
+  googleRoutesBlockedForKey = null;
+}
 
 export function haversineMeters(lat1, lon1, lat2, lon2) {
   const toRad = (d) => (d * Math.PI) / 180;
@@ -316,19 +321,26 @@ async function fetchGoogleRoute(stops, departureMs, apiKey) {
 }
 
 export async function calculateRoute(stops, departureMs, settings) {
-  if (settings.provider === 'google' && settings.googleApiKey?.trim()) {
+  const key = settings.googleApiKey?.trim();
+  if (settings.provider === 'google' && key && googleRoutesBlockedForKey !== key) {
     try {
-      return await fetchGoogleRoute(stops, departureMs, settings.googleApiKey.trim());
+      return await fetchGoogleRoute(stops, departureMs, key);
     } catch (googleErr) {
-      // Quiet fallback: keep Google Map + live Google TrafficLayer working,
-      // and compute route geometry via free OSRM without cluttering the UI.
-      console.info('[GoodRoad] Google Routes API niedostępne, używam zapasowego OSRM:', googleErr.message);
+      // Cache permission denial for this key so subsequent routes calculate in <1s without 4s retry lag
+      if (/403|PERMISSION_DENIED|ACCESS_DENIED|REQUEST_DENIED/i.test(googleErr.message || '')) {
+        googleRoutesBlockedForKey = key;
+      }
+      console.info('[GoodRoad] Google Routes API niedostępne, używam szybkiego OSRM:', googleErr.message);
       const fallbackRoute = await fetchOsrmRoute(stops);
       fallbackRoute.googleMapWithOsrmRoute = true;
       return fallbackRoute;
     }
   }
-  return fetchOsrmRoute(stops);
+  const route = await fetchOsrmRoute(stops);
+  if (settings.provider === 'google' && key) {
+    route.googleMapWithOsrmRoute = true;
+  }
+  return route;
 }
 
 /**

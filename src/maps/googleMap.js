@@ -30,8 +30,10 @@ export function loadGoogleMapsSdk(apiKey) {
     const existing = document.querySelector('script[data-goodroad-gmaps="1"]');
     if (existing) existing.remove();
 
+    const prevAuthFailure = window.gm_authFailure;
     window.gm_authFailure = () => {
       reject(new Error('Google Maps odrzuciło klucz API. Sprawdź klucz i włączone usługi w Google Cloud Console.'));
+      if (typeof prevAuthFailure === 'function') prevAuthFailure();
     };
 
     const script = document.createElement('script');
