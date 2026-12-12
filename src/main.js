@@ -46,12 +46,16 @@ const state = {
 
 // DOM References
 const el = {
+  appShell: document.getElementById('app'),
   providerBadgeBtn: document.getElementById('providerBadgeBtn'),
   providerBadgeText: document.getElementById('providerBadgeText'),
   providerDot: document.getElementById('providerDot'),
-  mobileMapToggleBtn: document.getElementById('mobileMapToggleBtn'),
   phoneModalBtn: document.getElementById('phoneModalBtn'),
   driveModeBtn: document.getElementById('driveModeBtn'),
+  tabRouteBtn: document.getElementById('tabRouteBtn'),
+  tabMapBtn: document.getElementById('tabMapBtn'),
+  tabDriveBtn: document.getElementById('tabDriveBtn'),
+  showOnMapMobileBtn: document.getElementById('showOnMapMobileBtn'),
   themeToggleBtn: document.getElementById('themeToggleBtn'),
   themeIcon: document.getElementById('themeIcon'),
   settingsBtn: document.getElementById('settingsBtn'),
@@ -138,6 +142,8 @@ const el = {
   phoneModal: document.getElementById('phoneModal'),
   closePhoneModalBtn: document.getElementById('closePhoneModalBtn'),
   phoneQrImg: document.getElementById('phoneQrImg'),
+  qrIncludeKeyWrap: document.getElementById('qrIncludeKeyWrap'),
+  qrIncludeKeyCheckbox: document.getElementById('qrIncludeKeyCheckbox'),
   phoneWifiUrlInput: document.getElementById('phoneWifiUrlInput'),
   copyWifiUrlBtn: document.getElementById('copyWifiUrlBtn'),
 
@@ -511,7 +517,10 @@ async function loadRoadEventsForRoute(route) {
     el.roadEventsList.querySelectorAll('.road-event-row').forEach((row) => {
       row.addEventListener('click', () => {
         const ev = res.all[parseInt(row.dataset.evIdx, 10)];
-        if (ev) mapManager.focusLatLon(ev.lat, ev.lon);
+        if (ev) {
+          setMobileTab('map');
+          setTimeout(() => mapManager.focusLatLon(ev.lat, ev.lon), 100);
+        }
       });
     });
   } catch {
@@ -737,7 +746,25 @@ function selectCheckpoint(index, focusOnMap = true) {
   });
 
   if (focusOnMap) {
-    mapManager.focusPoint(index);
+    setMobileTab('map');
+    setTimeout(() => mapManager.focusPoint(index), 80);
+  }
+}
+
+function setMobileTab(tab) {
+  const isMap = tab === 'map';
+  el.appShell.classList.toggle('mobile-tab-map', isMap);
+  el.tabRouteBtn.classList.toggle('active', !isMap);
+  el.tabMapBtn.classList.toggle('active', isMap);
+
+  if (isMap) {
+    // Ensure Google Maps / Leaflet redraws cleanly after container becomes visible
+    setTimeout(() => {
+      mapManager.active.resize();
+      if (state.route && state.evaluation) {
+        mapManager.renderRoute(state.route, state.evaluation.points, { fitBounds: true });
+      }
+    }, 60);
   }
 }
 
@@ -992,8 +1019,8 @@ function bindEvents() {
     }
   });
 
-  // Live Drive Mode
-  el.driveModeBtn.addEventListener('click', () => {
+  // Live Drive Mode toggle helper (desktop topbar + mobile bottom bar)
+  const toggleLiveDriveMode = () => {
     if (liveDrive.active) {
       stopLiveMode();
     } else {
@@ -1001,11 +1028,19 @@ function bindEvents() {
       if (liveDrive.start()) {
         el.liveHud.classList.remove('hidden');
         el.driveModeBtn.classList.add('active');
+        el.tabDriveBtn.classList.add('drive-on');
         el.liveVoiceToggle.classList.toggle('active', state.settings.autoVoice);
         el.liveVoiceToggle.textContent = state.settings.autoVoice ? '🔊 Głos WŁ.' : '🔇 Głos WYŁ.';
+        setMobileTab('map');
       }
     }
-  });
+  };
+
+  el.driveModeBtn.addEventListener('click', toggleLiveDriveMode);
+  el.tabDriveBtn.addEventListener('click', toggleLiveDriveMode);
+  el.tabRouteBtn.addEventListener('click', () => setMobileTab('route'));
+  el.tabMapBtn.addEventListener('click', () => setMobileTab('map'));
+  el.showOnMapMobileBtn.addEventListener('click', () => setMobileTab('map'));
 
   el.liveRerouteBtn.addEventListener('click', async () => {
     const pos = liveDrive.getLastPosition();
@@ -1128,30 +1163,46 @@ function bindEvents() {
 
   el.fitRouteBtn.addEventListener('click', () => mapManager.fitRoute());
 
-  // Phone Wi-Fi & QR Modal
+  // Phone Wi-Fi & QR Modal (with optional client-side #gkey= transfer so user never retypes API key on phone!)
+  let phoneBaseUrl = window.location.href.split('#')[0].split('?')[0];
+
+  const updatePhoneQr = () => {
+    const hasKey = Boolean(state.settings.googleApiKey?.trim());
+    el.qrIncludeKeyWrap.classList.toggle('hidden', !hasKey);
+    const includeKey = hasKey && el.qrIncludeKeyCheckbox.checked;
+    const finalUrl = includeKey
+      ? `${phoneBaseUrl}#gkey=${encodeURIComponent(state.settings.googleApiKey.trim())}`
+      : phoneBaseUrl;
+    el.phoneWifiUrlInput.value = includeKey ? `${phoneBaseUrl} (+ klucz Google Maps)` : phoneBaseUrl;
+    el.phoneWifiUrlInput.dataset.rawUrl = finalUrl;
+    el.phoneQrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=6&data=${encodeURIComponent(finalUrl)}`;
+  };
+
   el.phoneModalBtn.addEventListener('click', async () => {
-    let url = window.location.href.split('#')[0].split('?')[0];
+    phoneBaseUrl = window.location.href.split('#')[0].split('?')[0];
     try {
       const res = await fetch('./api/info');
       if (res.ok) {
         const info = await res.json();
-        if (info.lanUrl) url = info.lanUrl;
+        if (info.lanUrl) phoneBaseUrl = info.lanUrl;
       }
     } catch {
-      // static host (e.g. GitHub Pages): keep full current HTTPS URL
+      // static host (e.g. GitHub Pages): keep full HTTPS URL
     }
-    el.phoneWifiUrlInput.value = url;
-    el.phoneQrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=6&data=${encodeURIComponent(url)}`;
+    updatePhoneQr();
     el.phoneModal.classList.remove('hidden');
   });
+
+  el.qrIncludeKeyCheckbox.addEventListener('change', updatePhoneQr);
 
   el.closePhoneModalBtn.addEventListener('click', () => el.phoneModal.classList.add('hidden'));
   el.phoneModal.addEventListener('click', (e) => {
     if (e.target === el.phoneModal) el.phoneModal.classList.add('hidden');
   });
   el.copyWifiUrlBtn.addEventListener('click', async () => {
+    const raw = el.phoneWifiUrlInput.dataset.rawUrl || el.phoneWifiUrlInput.value;
     try {
-      await navigator.clipboard.writeText(el.phoneWifiUrlInput.value);
+      await navigator.clipboard.writeText(raw);
       el.copyWifiUrlBtn.textContent = 'Skopiowano ✓';
       setTimeout(() => (el.copyWifiUrlBtn.textContent = 'Kopiuj'), 1800);
     } catch {
@@ -1175,36 +1226,6 @@ function bindEvents() {
     if (osmRadio) osmRadio.checked = true;
   });
   el.saveSettingsBtn.addEventListener('click', handleSaveSettings);
-
-  // Mobile Fullscreen Map / Panel Toggle
-  const updateMobileMapBtn = () => {
-    const collapsed = el.sidebar.classList.contains('collapsed');
-    el.mobileMapToggleBtn.innerHTML = collapsed
-      ? '<span class="btn-icon">📋</span><span class="btn-label">Trasa</span>'
-      : '<span class="btn-icon">🗺️</span><span class="btn-label">Mapa</span>';
-  };
-
-  el.mobileMapToggleBtn.addEventListener('click', () => {
-    const willCollapse = !el.sidebar.classList.contains('collapsed');
-    el.sidebar.classList.remove('expanded');
-    el.sidebar.classList.toggle('collapsed', willCollapse);
-    updateMobileMapBtn();
-    setTimeout(() => mapManager.active.resize(), 260);
-  });
-
-  // Mobile Bottom Sheet Handle (cycle normal -> expanded -> collapsed)
-  el.mobileSheetHandle.addEventListener('click', () => {
-    if (el.sidebar.classList.contains('collapsed')) {
-      el.sidebar.classList.remove('collapsed');
-    } else if (el.sidebar.classList.contains('expanded')) {
-      el.sidebar.classList.remove('expanded');
-      el.sidebar.classList.add('collapsed');
-    } else {
-      el.sidebar.classList.add('expanded');
-    }
-    updateMobileMapBtn();
-    setTimeout(() => mapManager.active.resize(), 260);
-  });
 }
 
 function stopLiveMode() {
@@ -1212,16 +1233,42 @@ function stopLiveMode() {
   mapManager.clearCarPosition();
   el.liveHud.classList.add('hidden');
   el.driveModeBtn.classList.remove('active');
+  el.tabDriveBtn.classList.remove('drive-on');
+}
+
+// Import Google API key cleanly if scanned via QR #gkey=... (client-side only, never hits server)
+function importKeyFromHashIfPresent() {
+  const hash = window.location.hash || '';
+  const match = hash.match(/gkey=([^&]+)/);
+  if (!match) return false;
+  try {
+    const key = decodeURIComponent(match[1]).trim();
+    if (key.length >= 20) {
+      state.settings.googleApiKey = key;
+      state.settings.provider = 'google';
+      saveSettings(state.settings);
+      // Immediately scrub key from URL bar
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+      return true;
+    }
+  } catch {
+    // ignore malformed hash
+  }
+  return false;
 }
 
 // Bootstrap
 async function init() {
+  const importedKey = importKeyFromHashIfPresent();
   setDepartureDate(new Date());
   applyTheme(state.settings.theme);
   bindEvents();
 
   try {
     await mapManager.configure(state.settings);
+    if (importedKey) {
+      showBanner('🔑 Klucz Google Maps został automatycznie zapisany na tym urządzeniu!', 'info');
+    }
   } catch (err) {
     showBanner(err.message, 'error');
   }

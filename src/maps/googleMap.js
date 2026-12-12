@@ -526,7 +526,15 @@ export class GoogleMapRenderer {
 
   resize() {
     if (this.map && window.google?.maps) {
+      const center = this.map.getCenter();
       window.google.maps.event.trigger(this.map, 'resize');
+      if (this.routeBounds) {
+        this.fitRoute();
+      } else if (center) {
+        this.map.setCenter(center);
+      } else {
+        this.map.setCenter({ lat: 52.0, lng: 19.3 });
+      }
     }
   }
 }

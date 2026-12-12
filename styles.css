@@ -228,7 +228,24 @@ html, body {
   color: var(--accent);
 }
 
-.mobile-only-btn {
+.nav-btn-map {
+  width: 100%;
+  background: var(--accent-soft);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: var(--accent);
+}
+
+.qr-key-opt {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  font-size: 0.78rem;
+}
+
+.mobile-bottom-nav {
   display: none;
 }
 
@@ -1879,97 +1896,193 @@ input:focus {
   line-height: 1.45;
 }
 
-/* Responsive Mobile Layout */
+.mobile-only-btn {
+  display: none;
+}
+
+/* Responsive Mobile Layout (Native 2-Tab App Shell for Pixel / Android) */
 @media (max-width: 860px) {
   .topbar {
-    padding: 0 10px;
+    height: 52px;
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .brand-logo {
+    width: 28px;
+    height: 28px;
+  }
+
+  .brand-name {
+    font-size: 0.98rem;
+    gap: 5px;
+  }
+
+  .brand-by,
+  .brand-sub,
+  .topbar-actions .btn-label,
+  .provider-badge,
+  .hide-on-mobile {
+    display: none !important;
   }
 
   .mobile-only-btn {
-    display: inline-flex;
+    display: inline-flex !important;
   }
 
-  .brand-sub,
-  .topbar-actions .btn-label,
-  .provider-badge {
-    display: none;
+  .topbar-actions {
+    gap: 6px;
   }
 
-  .mobile-only-btn .btn-label {
-    display: inline !important;
+  .icon-btn {
+    padding: 7px 10px;
+    font-size: 0.92rem;
   }
 
   .workspace {
     flex-direction: column;
-  }
-
-  .map-stage {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-  }
-
-  .sidebar {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    width: 100%;
-    max-width: 100%;
-    height: 58dvh;
-    z-index: 500;
-    border-right: none;
-    border-top: 1px solid var(--border-strong);
-    border-radius: 18px 18px 0 0;
-    box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.45);
-    transition: height 0.25s ease;
-  }
-
-  .sidebar.collapsed {
-    height: 44px;
+    position: relative;
+    flex: 1;
+    min-height: 0;
     overflow: hidden;
   }
 
-  .sidebar.expanded {
-    height: 86dvh;
+  /* Default on mobile: Route Planner tab visible (100% screen), Map tab hidden until switched */
+  .sidebar {
+    width: 100%;
+    max-width: 100%;
+    height: 100%;
+    flex: 1;
+    min-height: 0;
+    border-right: none;
+    border-top: none;
+    border-radius: 0;
+    box-shadow: none;
+    position: relative;
+    z-index: 10;
   }
 
   .mobile-sheet-handle {
-    display: flex;
-    justify-content: center;
-    padding: 9px 0 4px 0;
-    cursor: pointer;
-    flex-shrink: 0;
+    display: none !important;
   }
 
-  .handle-bar {
-    width: 44px;
-    height: 5px;
-    border-radius: 999px;
-    background: var(--border-strong);
+  .map-stage {
+    display: none;
+    width: 100%;
+    height: 100%;
+    flex: 1;
+    min-height: 0;
+    position: relative;
+  }
+
+  /* When Map tab is active on mobile: 100% fullscreen map! */
+  .app-shell.mobile-tab-map .sidebar {
+    display: none;
+  }
+
+  .app-shell.mobile-tab-map .map-stage {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .map-canvas {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+  }
+
+  /* Horizontal scrollable single-row toolbar at top of mobile map */
+  .map-floating-controls {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    gap: 6px;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+
+  .map-floating-controls::-webkit-scrollbar {
+    display: none;
+  }
+
+  .map-pill-btn {
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    font-size: 0.74rem;
+    white-space: nowrap;
   }
 
   .map-legend {
-    bottom: auto;
-    top: 12px;
+    bottom: 10px;
     left: 10px;
-    right: auto;
+    right: 10px;
+    top: auto;
+    justify-content: center;
+    flex-wrap: wrap;
     gap: 8px;
     padding: 5px 10px;
-    font-size: 0.68rem;
-  }
-
-  .map-floating-controls {
-    top: 52px;
-    right: 10px;
+    font-size: 0.67rem;
   }
 
   .live-hud {
     left: 10px;
     right: 10px;
-    top: 10px;
+    top: 52px;
     flex-direction: column;
     align-items: flex-start;
+    padding: 10px 12px;
+  }
+
+  /* Native Android-style Bottom Navigation Bar */
+  .mobile-bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    background: var(--bg-elev);
+    border-top: 1px solid var(--border-strong);
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px)) 8px;
+    gap: 6px;
+    z-index: 40;
+    flex-shrink: 0;
+  }
+
+  .bottom-nav-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 6px 4px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .bottom-nav-icon {
+    font-size: 1.15rem;
+    line-height: 1;
+  }
+
+  .bottom-nav-btn.active {
+    background: var(--accent-soft);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: var(--accent);
+  }
+
+  .bottom-nav-btn.drive-on {
+    background: var(--ok-bg);
+    border-color: rgba(34, 197, 94, 0.45);
+    color: var(--ok);
   }
 
   .provider-cards {

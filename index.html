@@ -42,15 +42,11 @@
       </div>
 
       <div class="topbar-actions">
-        <button id="mobileMapToggleBtn" class="icon-btn mobile-only-btn" title="Przełącz widok Mapa / Panel trasy">
-          <span class="btn-icon">🗺️</span>
-          <span class="btn-label" style="display:inline;">Mapa</span>
-        </button>
-        <button id="phoneModalBtn" class="icon-btn" title="Otwórz GoodRoad na telefonie (Wi-Fi + kod QR)">
+        <button id="phoneModalBtn" class="icon-btn hide-on-mobile" title="Otwórz GoodRoad na telefonie (Wi-Fi / QR)">
           <span class="btn-icon">📱</span>
           <span class="btn-label">Telefon</span>
         </button>
-        <button id="driveModeBtn" class="icon-btn" title="Tryb jazdy na żywo (GPS + alerty głosowe)">
+        <button id="driveModeBtn" class="icon-btn hide-on-mobile" title="Tryb jazdy na żywo (GPS + alerty głosowe)">
           <span class="btn-icon">🚗</span>
           <span class="btn-label">Tryb jazdy</span>
         </button>
@@ -186,8 +182,11 @@
 
               <!-- Driver Action Buttons -->
               <div class="nav-actions">
+                <button type="button" id="showOnMapMobileBtn" class="nav-btn nav-btn-map mobile-only-btn">
+                  <span>🗺️</span> Pokaż na mapie
+                </button>
                 <a id="openGoogleMapsLink" class="nav-btn nav-btn-google" target="_blank" rel="noopener noreferrer">
-                  <span>🗺️</span> Nawiguj w Google Maps
+                  <span>🧭</span> Nawiguj w Google Maps
                 </a>
                 <a id="openWazeLink" class="nav-btn nav-btn-waze" target="_blank" rel="noopener noreferrer">
                   <span>🚙</span> Waze
@@ -321,6 +320,22 @@
         </div>
       </section>
     </main>
+
+    <!-- Mobile Bottom Navigation Bar (Pixel / Android style) -->
+    <nav class="mobile-bottom-nav" aria-label="Nawigacja mobilna">
+      <button type="button" id="tabRouteBtn" class="bottom-nav-btn active">
+        <span class="bottom-nav-icon">📋</span>
+        <span>Trasa</span>
+      </button>
+      <button type="button" id="tabMapBtn" class="bottom-nav-btn">
+        <span class="bottom-nav-icon">🗺️</span>
+        <span>Mapa</span>
+      </button>
+      <button type="button" id="tabDriveBtn" class="bottom-nav-btn">
+        <span class="bottom-nav-icon">🚗</span>
+        <span>Jazda GPS</span>
+      </button>
+    </nav>
   </div>
 
   <!-- Phone Wi-Fi & QR Modal -->
@@ -335,16 +350,19 @@
           Zeskanuj kod QR aparatem w telefonie (podłączonym do tego samego Wi-Fi co ten komputer) albo wpisz poniższy adres w Chrome:
         </p>
         <div class="qr-box">
-          <img id="phoneQrImg" alt="Kod QR GoodRoad Wi-Fi" width="190" height="190" />
+          <img id="phoneQrImg" alt="Kod QR GoodRoad" width="190" height="190" />
         </div>
+        <label class="checkbox-row qr-key-opt" id="qrIncludeKeyWrap">
+          <input type="checkbox" id="qrIncludeKeyCheckbox" checked />
+          <span>🔑 Dołącz mój klucz Google Maps do kodu QR (automatyczna konfiguracja na telefonie)</span>
+        </label>
         <div class="wifi-url-row">
           <input id="phoneWifiUrlInput" type="text" readonly value="http://localhost:8080" />
           <button id="copyWifiUrlBtn" class="secondary-btn">Kopiuj</button>
         </div>
         <div class="phone-tips">
-          <div>💡 <strong>Dodaj na ekran główny:</strong> w Chrome na Pixelu kliknij <strong>⋮ → Dodaj do ekranu głównego</strong>.</div>
-          <div>🔑 <strong>Klucz Google Maps na telefonie:</strong> wklej go raz w <strong>⚙️ Google Maps</strong> na telefonie (zapisuje się w pamięci przeglądarki telefonu).</div>
-          <div>🛡️ <strong>Gdy strona się nie otwiera z telefonu:</strong> zezwól w Zaporze Windows na dostęp Pythona do sieci prywatnej (port <code>8080</code>).</div>
+          <div>💡 <strong>Automatyczny transfer klucza:</strong> klucz leci tylko lokalnie w fragmencie <code>#gkey=</code> kodu QR (nigdy na serwer). Telefon zapisuje go w swojej pamięci i od razu czyści adres!</div>
+          <div>📱 <strong>Instalacja PWA:</strong> w Chrome na Pixelu kliknij <strong>⋮ → Dodaj do ekranu głównego → Zainstaluj</strong>.</div>
         </div>
       </div>
     </div>

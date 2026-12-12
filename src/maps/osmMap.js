@@ -357,6 +357,13 @@ export class OsmMapRenderer {
   }
 
   resize() {
-    if (this.map) setTimeout(() => this.map.invalidateSize(), 80);
+    if (this.map) {
+      setTimeout(() => {
+        this.map.invalidateSize(true);
+        if (this.routeBounds) {
+          this.fitRoute();
+        }
+      }, 60);
+    }
   }
 }
