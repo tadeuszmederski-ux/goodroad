@@ -1,10 +1,13 @@
-const CACHE_NAME = 'goodroad-shell-v14';
+const CACHE_NAME = 'goodroad-shell-v15';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.webmanifest',
   './icons/icon.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-512-maskable.png',
   './src/main.js',
   './src/config.js',
   './src/geocoding.js',
