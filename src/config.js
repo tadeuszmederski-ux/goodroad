@@ -2,6 +2,80 @@
 
 export const APP_VERSION = '1.1';
 const STORAGE_KEY = 'goodroad_settings_v1';
+const HISTORY_KEY = 'goodroad_place_history_v1';
+const LAST_ROUTE_KEY = 'goodroad_last_route_v1';
+
+export function loadPlaceHistory() {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+export function addPlaceToHistory(place) {
+  if (!place || !place.label || typeof place.lat !== 'number' || typeof place.lon !== 'number') return;
+  try {
+    const labelClean = place.label.trim();
+    if (!labelClean || labelClean === 'Bieżąca pozycja GPS') return;
+    const list = loadPlaceHistory().filter(
+      (p) =>
+        p.label.toLowerCase() !== labelClean.toLowerCase() &&
+        !(Math.abs(p.lat - place.lat) < 0.005 && Math.abs(p.lon - place.lon) < 0.005)
+    );
+    list.unshift({ label: labelClean, lat: place.lat, lon: place.lon, usedAt: Date.now() });
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 10)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function removePlaceFromHistory(label) {
+  try {
+    const list = loadPlaceHistory().filter((p) => p.label !== label);
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+export function clearPlaceHistory() {
+  try {
+    localStorage.removeItem(HISTORY_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function saveLastRoute(origin, destination, waypoints = []) {
+  if (!origin || !destination) return;
+  try {
+    const payload = {
+      origin: { label: origin.label, lat: origin.lat, lon: origin.lon },
+      destination: { label: destination.label, lat: destination.lat, lon: destination.lon },
+      waypoints: (waypoints || [])
+        .filter((w) => w && w.label && typeof w.lat === 'number')
+        .map((w) => ({ label: w.label, lat: w.lat, lon: w.lon, stopMinutes: w.stopMinutes || 0 }))
+    };
+    localStorage.setItem(LAST_ROUTE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadLastRoute() {
+  try {
+    const raw = localStorage.getItem(LAST_ROUTE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.origin?.label && parsed?.destination?.label) return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export const DEFAULT_SETTINGS = {
   provider: 'osm', // 'osm' | 'google'

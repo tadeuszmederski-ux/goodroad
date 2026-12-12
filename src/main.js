@@ -3,12 +3,18 @@
 import {
   PRESET_ROUTES,
   SEVERITY_LABELS,
+  addPlaceToHistory,
+  clearPlaceHistory,
   describeRelativeWind,
   formatClock,
   formatDayClock,
   formatDistance,
   formatDuration,
+  loadLastRoute,
+  loadPlaceHistory,
   loadSettings,
+  removePlaceFromHistory,
+  saveLastRoute,
   saveSettings,
   toDatetimeLocalValue,
   windDirLabel
@@ -287,15 +293,80 @@ function setDepartureDate(date, reevaluate = false) {
   }
 }
 
-// Autocomplete wiring
+// Autocomplete + Location History Dropdown wiring
 function attachAutocomplete(inputEl, dropdownEl, onPick) {
   let timer = null;
+
+  const showHistoryDropdown = () => {
+    const history = loadPlaceHistory();
+    if (history.length === 0) {
+      dropdownEl.classList.add('hidden');
+      return;
+    }
+    dropdownEl.innerHTML = `
+      <div class="autocomplete-header">
+        <span>🕒 Ostatnie lokalizacje</span>
+        <button type="button" class="autocomplete-clear-btn">Wyczyść</button>
+      </div>
+      ${history
+        .map(
+          (h, i) => `
+            <div class="autocomplete-item autocomplete-history-row" data-hidx="${i}">
+              <span class="autocomplete-main">🕒 ${escapeHtml(h.label)}</span>
+              <button type="button" class="autocomplete-del-btn" data-del-label="${escapeHtml(h.label)}" title="Usuń z historii">✕</button>
+            </div>
+          `
+        )
+        .join('')}
+    `;
+    dropdownEl.classList.remove('hidden');
+
+    const clearBtn = dropdownEl.querySelector('.autocomplete-clear-btn');
+    if (clearBtn) {
+      clearBtn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        clearPlaceHistory();
+        dropdownEl.classList.add('hidden');
+      });
+    }
+
+    dropdownEl.querySelectorAll('.autocomplete-del-btn').forEach((delBtn) => {
+      delBtn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        removePlaceFromHistory(delBtn.dataset.delLabel);
+        showHistoryDropdown();
+      });
+    });
+
+    dropdownEl.querySelectorAll('.autocomplete-item[data-hidx]').forEach((itemEl) => {
+      itemEl.addEventListener('mousedown', (e) => {
+        if (e.target.closest('.autocomplete-del-btn')) return;
+        e.preventDefault();
+        const chosen = history[parseInt(itemEl.dataset.hidx, 10)];
+        if (!chosen) return;
+        inputEl.value = chosen.label;
+        dropdownEl.classList.add('hidden');
+        onPick(chosen);
+      });
+    });
+  };
+
+  inputEl.addEventListener('focus', () => {
+    showHistoryDropdown();
+  });
+
+  inputEl.addEventListener('click', () => {
+    if (dropdownEl.classList.contains('hidden')) {
+      showHistoryDropdown();
+    }
+  });
 
   inputEl.addEventListener('input', () => {
     clearTimeout(timer);
     const q = inputEl.value.trim();
     if (q.length < 2) {
-      dropdownEl.classList.add('hidden');
+      showHistoryDropdown();
       return;
     }
     timer = setTimeout(async () => {
@@ -322,6 +393,7 @@ function attachAutocomplete(inputEl, dropdownEl, onPick) {
           const chosen = results[parseInt(itemEl.dataset.idx, 10)];
           inputEl.value = chosen.label;
           dropdownEl.classList.add('hidden');
+          addPlaceToHistory(chosen);
           onPick(chosen);
         });
       });
@@ -448,6 +520,12 @@ async function planTrip() {
       ...resolvedWaypoints,
       { ...state.destination, stopMinutes: 0 }
     ];
+
+    // Remember locations in history & persist as last route for instant auto-resume
+    addPlaceToHistory(state.origin);
+    addPlaceToHistory(state.destination);
+    resolvedWaypoints.forEach((wp) => addPlaceToHistory(wp));
+    saveLastRoute(state.origin, state.destination, resolvedWaypoints);
 
     // 2. Calculate driving route (Google Routes API with traffic OR free OSRM)
     const route = await calculateRoute(stops, state.departureMs, state.settings);
@@ -1336,6 +1414,24 @@ async function init() {
     showBanner(err.message, 'error');
   }
   updateProviderBadge();
+
+  // Auto-resume last route with fresh weather & traffic!
+  const last = loadLastRoute();
+  if (last) {
+    state.origin = { ...last.origin };
+    state.destination = { ...last.destination };
+    state.waypoints = (last.waypoints || []).map((w) => ({
+      id: waypointSeq++,
+      label: w.label,
+      lat: w.lat,
+      lon: w.lon,
+      stopMinutes: w.stopMinutes || 0
+    }));
+    el.originInput.value = state.origin.label;
+    el.destInput.value = state.destination.label;
+    renderWaypoints();
+    planTrip();
+  }
 }
 
 init();
