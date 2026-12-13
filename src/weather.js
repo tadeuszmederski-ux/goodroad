@@ -36,7 +36,16 @@ export async function fetchBatchWeather(checkpoints) {
     `&timezone=UTC` +
     `&forecast_days=7`;
 
-  const res = await fetch(url);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  let res;
+  try {
+    res = await fetch(url, { signal: controller.signal });
+  } catch {
+    throw new Error('Serwer pogodowy Open-Meteo wolno odpowiada. Spróbuj ponownie.');
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     throw new Error('Nie udało się pobrać prognozy pogody z Open-Meteo. Spróbuj ponownie.');
   }

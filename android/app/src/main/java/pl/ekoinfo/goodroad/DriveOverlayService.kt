@@ -77,6 +77,14 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             isAppInForeground = inForeground
             activeInstance?.applyOverlayVisibility()
         }
+
+        fun updateRouteLive(routeJson: String) {
+            val svc = activeInstance ?: return
+            svc.mainHandler.post {
+                svc.parseRouteJson(routeJson)
+                svc.refreshInitialPillState()
+            }
+        }
     }
 
     private data class RouteCheckpoint(

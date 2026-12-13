@@ -65,13 +65,30 @@ function parseGoogleDurationSeconds(durStr) {
   return match ? Math.round(parseFloat(match[1])) : 0;
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function withTimeout(promise, timeoutMs, label = 'Timeout') {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(label)), timeoutMs))
+  ]);
+}
+
 /**
  * Fetch driving route via free OSRM server (OpenStreetMap road network).
  */
 async function fetchOsrmRoute(stops) {
   const coordStr = stops.map((s) => `${s.lon.toFixed(6)},${s.lat.toFixed(6)}`).join(';');
   const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=false`;
-  const res = await fetch(url);
+  const res = await fetchWithTimeout(url, {}, 9000);
   if (!res.ok) {
     throw new Error('Serwer trasowania OSRM chwilowo nie odpowiada. Spróbuj ponownie za chwilę.');
   }
@@ -144,7 +161,7 @@ async function fetchGoogleRoute(stops, departureMs, apiKey) {
           req.departureTime = new Date(departureMs);
         }
 
-        const resp = await Route.computeRoutes(req);
+        const resp = await withTimeout(Route.computeRoutes(req), 7000, 'JS Routes timeout');
         const r = resp?.routes?.[0];
         const rawPath =
           r?.path && r.path.length >= 2
@@ -204,16 +221,20 @@ async function fetchGoogleRoute(stops, departureMs, apiKey) {
     body.departureTime = new Date(departureMs).toISOString();
   }
 
-  const res = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Goog-Api-Key': apiKey,
-      'X-Goog-FieldMask':
-        'routes.duration,routes.staticDuration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.duration,routes.legs.staticDuration,routes.legs.distanceMeters'
+  const res = await fetchWithTimeout(
+    'https://routes.googleapis.com/directions/v2:computeRoutes',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-FieldMask':
+          'routes.duration,routes.staticDuration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.duration,routes.legs.staticDuration,routes.legs.distanceMeters'
+      },
+      body: JSON.stringify(body)
     },
-    body: JSON.stringify(body)
-  });
+    7000
+  );
 
   if (res.ok) {
     const data = await res.json();

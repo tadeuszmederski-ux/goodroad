@@ -1,4 +1,4 @@
-const CACHE_NAME = 'goodroad-shell-v35';
+const CACHE_NAME = 'goodroad-shell-v37';
 const SHELL_ASSETS = [
   './',
   './index.html',

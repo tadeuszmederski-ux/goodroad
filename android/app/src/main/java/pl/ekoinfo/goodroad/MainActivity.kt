@@ -377,13 +377,7 @@ class MainActivity : AppCompatActivity() {
             val safeJson = routeJson ?: ""
             latestRouteJson = safeJson
             if (DriveOverlayService.isRunning && safeJson.isNotBlank()) {
-                runOnUiThread {
-                    val intent = Intent(this@MainActivity, DriveOverlayService::class.java).apply {
-                        action = DriveOverlayService.ACTION_UPDATE_ROUTE
-                        putExtra(DriveOverlayService.EXTRA_ROUTE_JSON, safeJson)
-                    }
-                    startService(intent)
-                }
+                DriveOverlayService.updateRouteLive(safeJson)
             }
         }
 
