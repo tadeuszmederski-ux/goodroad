@@ -253,18 +253,52 @@ export class GoogleMapRenderer {
 
     this.radarVisible = true;
     const gmaps = window.google.maps;
-    const nextLayer = new gmaps.ImageMapType({
-      getTileUrl(coord, zoom) {
-        if (zoom > 7 || zoom < 1) return null;
-        const maxTile = 1 << zoom;
-        const x = ((coord.x % maxTile) + maxTile) % maxTile;
-        if (coord.y < 0 || coord.y >= maxTile) return null;
-        return `${host}${path}/256/${zoom}/${x}/${coord.y}/2/1_1.png`;
-      },
+    const MAX_NATIVE_ZOOM = 7;
+
+    // Custom MapType with seamless overzooming so radar stays visible at ANY zoom level (1..18)!
+    const nextLayer = {
       tileSize: new gmaps.Size(256, 256),
-      opacity: 0.58,
-      name: 'Radar opadów'
-    });
+      name: 'Radar opadów',
+      getTile(coord, zoom, ownerDocument) {
+        const div = ownerDocument.createElement('div');
+        div.style.width = '256px';
+        div.style.height = '256px';
+        div.style.overflow = 'hidden';
+        div.style.position = 'relative';
+        div.style.pointerEvents = 'none';
+
+        if (zoom < 1 || zoom > 18) return div;
+        const maxTile = 1 << zoom;
+        if (coord.y < 0 || coord.y >= maxTile) return div;
+
+        const normX = ((coord.x % maxTile) + maxTile) % maxTile;
+        const srcZoom = Math.min(zoom, MAX_NATIVE_ZOOM);
+        const scale = 1 << (zoom - srcZoom);
+        const srcX = Math.floor(normX / scale);
+        const srcY = Math.floor(coord.y / scale);
+        const offX = (normX - srcX * scale) * 256;
+        const offY = (coord.y - srcY * scale) * 256;
+
+        const img = ownerDocument.createElement('img');
+        img.src = `${host}${path}/256/${srcZoom}/${srcX}/${srcY}/2/1_1.png`;
+        img.alt = '';
+        img.draggable = false;
+        img.style.position = 'absolute';
+        img.style.width = `${256 * scale}px`;
+        img.style.height = `${256 * scale}px`;
+        img.style.left = `${-offX}px`;
+        img.style.top = `${-offY}px`;
+        img.style.maxWidth = 'none';
+        img.style.opacity = '0.58';
+        img.style.pointerEvents = 'none';
+        img.onerror = () => {
+          img.style.display = 'none';
+        };
+
+        div.appendChild(img);
+        return div;
+      }
+    };
 
     const oldLayer = this.radarLayer;
     this.map.overlayMapTypes.push(nextLayer);
