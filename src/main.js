@@ -705,10 +705,12 @@ function renderResults() {
     el.trafficNote.classList.add('hidden');
   }
 
-  // Deep Links (Google Maps + Waze)
+  // Deep Links (Google Maps + Waze, with native Android Intent URLs to avoid Custom Tab web prompt!)
   const links = buildNavigationLinks(route.stops);
   el.openGoogleMapsLink.href = links.googleMapsUrl;
+  el.openGoogleMapsLink.dataset.androidIntent = links.androidGoogleMapsUrl;
   el.openWazeLink.href = links.wazeUrl;
+  el.openWazeLink.dataset.androidIntent = links.androidWazeUrl;
 
   // 2. Active Warnings
   if (summary.warnings.length > 0) {
@@ -1256,8 +1258,10 @@ function bindEvents() {
       const targetUrl = linkEl.href;
       if (!targetUrl) return;
 
+      const isAndroid = /Android/i.test(navigator.userAgent);
       const isMobile =
-        window.matchMedia('(max-width: 860px)').matches || /Android|iPhone|iPad/i.test(navigator.userAgent);
+        window.matchMedia('(max-width: 860px)').matches || isAndroid || /iPhone|iPad/i.test(navigator.userAgent);
+      const mobileTargetUrl = isAndroid && linkEl.dataset.androidIntent ? linkEl.dataset.androidIntent : targetUrl;
 
       if (!isMobile) {
         speakRouteBriefing(state.route, state.evaluation.summary, state.evaluation.points, {
@@ -1266,8 +1270,8 @@ function bindEvents() {
         return;
       }
 
-      // Mobile (Pixel / Android): finish speaking BEFORE switching to Google Maps / Waze
-      // so Android doesn't silence Chrome after the first word!
+      // Mobile (Pixel / Android): finish speaking BEFORE switching to native Google Maps / Waze app
+      // via Android Intent so GoodRoad stays open in background and never opens web google.com Custom Tab!
       e.preventDefault();
       let launched = false;
       let safetyTimer = null;
@@ -1283,7 +1287,7 @@ function bindEvents() {
         } catch {
           // ignore
         }
-        window.location.href = targetUrl;
+        window.location.href = mobileTargetUrl;
       };
 
       pendingNavLaunch = launchNow;

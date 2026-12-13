@@ -461,7 +461,14 @@ export function buildNavigationLinks(stops) {
   }
 
   const googleMapsUrl = `https://www.google.com/maps/dir/?${gmParams.toString()}`;
-  const wazeUrl = `https://waze.com/ul?ll=${dest.lat.toFixed(5)},${dest.lon.toFixed(5)}&navigate=yes`;
+  const androidGoogleMapsUrl =
+    `intent://www.google.com/maps/dir/?${gmParams.toString()}` +
+    `#Intent;scheme=https;package=com.google.android.apps.maps;S.browser_fallback_url=${encodeURIComponent(googleMapsUrl)};end`;
 
-  return { googleMapsUrl, wazeUrl };
+  const wazeUrl = `https://waze.com/ul?ll=${dest.lat.toFixed(5)},${dest.lon.toFixed(5)}&navigate=yes`;
+  const androidWazeUrl =
+    `intent://waze.com/ul?ll=${dest.lat.toFixed(5)},${dest.lon.toFixed(5)}&navigate=yes` +
+    `#Intent;scheme=https;package=com.waze;S.browser_fallback_url=${encodeURIComponent(wazeUrl)};end`;
+
+  return { googleMapsUrl, androidGoogleMapsUrl, wazeUrl, androidWazeUrl };
 }
