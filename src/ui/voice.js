@@ -13,18 +13,36 @@ function pickPolishVoice() {
   );
 }
 
-export function speakPolish(text) {
-  if (!('speechSynthesis' in window)) return false;
+export function speakPolish(text, { onStart, onEnd } = {}) {
+  if (!('speechSynthesis' in window)) {
+    if (onEnd) onEnd();
+    return false;
+  }
   try {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'pl-PL';
-    utter.rate = 1.02;
+    utter.rate = 1.05;
     const voice = pickPolishVoice();
     if (voice) utter.voice = voice;
+
+    let ended = false;
+    const finish = () => {
+      if (ended) return;
+      ended = true;
+      if (onEnd) onEnd();
+    };
+
+    utter.onstart = () => {
+      if (onStart) onStart();
+    };
+    utter.onend = finish;
+    utter.onerror = finish;
+
     window.speechSynthesis.speak(utter);
     return true;
   } catch {
+    if (onEnd) onEnd();
     return false;
   }
 }
@@ -34,22 +52,24 @@ function cleanPlaceForSpeech(placeName) {
   return String(placeName).replace(/^Ok\.\s*/i, 'okolicach ');
 }
 
-export function speakRouteBriefing(route, summary, points = [], { launchingGoogleMaps = false } = {}) {
+export function speakRouteBriefing(route, summary, points = [], { launchingApp = null, onStart, onEnd } = {}) {
   const distKm = Math.round(route.totalDistanceM / 1000);
   const durText = formatDuration(route.totalDurationS)
     .replace(' h ', ' godzin ')
     .replace(' h', ' godzin')
     .replace(' min', ' minut');
 
-  let msg = launchingGoogleMaps
-    ? `Uruchamiam nawigację Google Maps. Trasa ${distKm} kilometrów, czas przejazdu ${durText}. `
+  let msg = launchingApp
+    ? `Trasa ${distKm} kilometrów, ${durText}. `
     : `Podsumowanie trasy GoodRoad. Dystans ${distKm} kilometrów, szacowany czas przejazdu ${durText}. `;
 
   if (route.trafficDelayS >= 180) {
-    msg += `W tym opóźnienie w korkach około ${Math.round(route.trafficDelayS / 60)} minut. `;
+    msg += `W tym ${Math.round(route.trafficDelayS / 60)} minut w korkach. `;
   }
 
-  msg += `Ocena warunków pogodowych: ${summary.score} na 100. `;
+  if (!launchingApp) {
+    msg += `Ocena pogody: ${summary.score} na 100. `;
+  }
 
   // Find the NEAREST hazard chronologically along the route (sorted by pointIndex / distance)
   const sortedByDistance = [...(summary.warnings || [])].sort(
@@ -63,26 +83,26 @@ export function speakRouteBriefing(route, summary, points = [], { launchingGoogl
     const where = cleanPlaceForSpeech(nearest.placeName);
     const distPart =
       nearest.distanceKm <= 5
-        ? 'Już na początku trasy'
+        ? 'Już na starcie'
         : `Najbliższe zagrożenie za ${nearest.distanceKm} kilometrów`;
     const placePart = where && !where.includes('km trasy') ? `, w ${where}` : '';
 
-    msg += `${distPart}${placePart}, około godziny ${formatClock(nearest.etaMs)}: ${nearest.title}. `;
+    msg += `${distPart}${placePart}, o ${formatClock(nearest.etaMs)}: ${nearest.title}. `;
 
     // If there is a more severe hazard further ahead, mention it briefly too
     const worst = summary.warnings[0];
     if (worst && worst.pointIndex !== nearest.pointIndex && worst.severity > nearest.severity) {
       const worstWhere = cleanPlaceForSpeech(worst.placeName);
       const worstPlacePart = worstWhere && !worstWhere.includes('km trasy') ? `, w ${worstWhere}` : '';
-      msg += `Dalej na trasie, za ${worst.distanceKm} kilometrów${worstPlacePart}: ${worst.title}. `;
+      msg += `Dalej, za ${worst.distanceKm} kilometrów${worstPlacePart}: ${worst.title}. `;
     }
   }
 
-  if (launchingGoogleMaps) {
-    msg += 'Szerokiej drogi!';
+  if (launchingApp) {
+    msg += `Uruchamiam ${launchingApp}, szerokiej drogi!`;
   }
 
-  return speakPolish(msg);
+  return speakPolish(msg, { onStart, onEnd });
 }
 
 export function isSpeechRecognitionSupported() {

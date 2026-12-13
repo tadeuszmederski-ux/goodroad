@@ -249,6 +249,26 @@ html, body {
   display: none;
 }
 
+.nav-launch-banner {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: 76px;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.97);
+  color: #f8fafc;
+  border: 2px solid var(--accent);
+  border-radius: 14px;
+  padding: 11px 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
 /* Main Workspace */
 .workspace {
   display: flex;
@@ -616,13 +636,15 @@ input:focus {
   color: var(--accent);
 }
 
-.hidden-date-input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
-  width: 100%;
-  height: 100%;
+.extra-days-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.extra-days-row .day-pill {
+  font-size: 0.72rem;
+  padding: 7px 4px;
 }
 
 .time-stepper-row {
@@ -804,6 +826,13 @@ input:focus {
 .preset-pill:hover {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.preset-home {
+  background: var(--accent-soft);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: var(--accent);
+  font-weight: 700;
 }
 
 /* Status Banner */

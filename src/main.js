@@ -82,8 +82,9 @@ const el = {
 
   departureReadout: document.getElementById('departureReadout'),
   dayPills: document.getElementById('dayPills'),
+  customDateBtn: document.getElementById('customDateBtn'),
   customDateLabel: document.getElementById('customDateLabel'),
-  departureDateInput: document.getElementById('departureDateInput'),
+  extraDaysRow: document.getElementById('extraDaysRow'),
   timeMinusBtn: document.getElementById('timeMinusBtn'),
   departureTimeInput: document.getElementById('departureTimeInput'),
   timePlusBtn: document.getElementById('timePlusBtn'),
@@ -91,6 +92,8 @@ const el = {
   planRouteBtn: document.getElementById('planRouteBtn'),
   planRouteBtnText: document.getElementById('planRouteBtnText'),
   planSpinner: document.getElementById('planSpinner'),
+  fromHomeBtn: document.getElementById('fromHomeBtn'),
+  toHomeBtn: document.getElementById('toHomeBtn'),
   statusBanner: document.getElementById('statusBanner'),
 
   emptyState: document.getElementById('emptyState'),
@@ -107,6 +110,9 @@ const el = {
   openGoogleMapsLink: document.getElementById('openGoogleMapsLink'),
   openWazeLink: document.getElementById('openWazeLink'),
   speakBriefingBtn: document.getElementById('speakBriefingBtn'),
+  navLaunchBanner: document.getElementById('navLaunchBanner'),
+  navLaunchText: document.getElementById('navLaunchText'),
+  navLaunchNowBtn: document.getElementById('navLaunchNowBtn'),
 
   warningsCard: document.getElementById('warningsCard'),
   warningsCount: document.getElementById('warningsCount'),
@@ -152,6 +158,8 @@ const el = {
 
   settingsModal: document.getElementById('settingsModal'),
   closeSettingsBtn: document.getElementById('closeSettingsBtn'),
+  homeAddressInput: document.getElementById('homeAddressInput'),
+  homeAddressDropdown: document.getElementById('homeAddressDropdown'),
   googleApiKeyInput: document.getElementById('googleApiKeyInput'),
   toggleKeyVisibilityBtn: document.getElementById('toggleKeyVisibilityBtn'),
   settingShowTraffic: document.getElementById('settingShowTraffic'),
@@ -254,28 +262,24 @@ function setDepartureDate(date, reevaluate = false) {
 
   el.departureTimeInput.value = hhmm;
   el.timeSlider.value = String(Math.min(1410, Math.round(minsOfDay / 30) * 30));
-  el.departureDateInput.value = dateKeyLocal(clamped);
-
-  // Set allowed date range (today .. +6 days)
-  const today = new Date();
-  const maxDay = new Date(today.getTime() + 6 * 24 * 3600_000);
-  el.departureDateInput.min = dateKeyLocal(today);
-  el.departureDateInput.max = dateKeyLocal(maxDay);
 
   // Highlight active day pill
+  const today = new Date();
   const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   const startOfTarget = new Date(clamped.getFullYear(), clamped.getMonth(), clamped.getDate());
   const dayDiff = Math.round((startOfTarget - startOfToday) / 86_400_000);
 
   el.dayPills.querySelectorAll('.day-pill').forEach((p) => p.classList.remove('active'));
+  el.extraDaysRow.querySelectorAll('.day-pill').forEach((p) => p.classList.remove('active'));
   if (dayDiff >= 0 && dayDiff <= 2) {
     const pill = el.dayPills.querySelector(`.day-pill[data-day-offset="${dayDiff}"]`);
     if (pill) pill.classList.add('active');
     el.customDateLabel.textContent = 'Inna';
   } else {
-    const customPill = el.dayPills.querySelector('.day-pill-custom');
-    if (customPill) customPill.classList.add('active');
+    el.customDateBtn.classList.add('active');
     el.customDateLabel.textContent = clamped.toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' });
+    const extraPill = el.extraDaysRow.querySelector(`.day-pill[data-day-offset="${dayDiff}"]`);
+    if (extraPill) extraPill.classList.add('active');
   }
 
   const dayName =
@@ -298,16 +302,26 @@ function attachAutocomplete(inputEl, dropdownEl, onPick) {
   let timer = null;
 
   const showHistoryDropdown = () => {
+    const home = state.settings.homeAddress;
     const history = loadPlaceHistory();
-    if (history.length === 0) {
+    if (!home && history.length === 0) {
       dropdownEl.classList.add('hidden');
       return;
     }
+    const homeRowHtml = home
+      ? `
+        <div class="autocomplete-item autocomplete-history-row" data-pick-home="1">
+          <span class="autocomplete-main">🏠 Dom — ${escapeHtml(home.label)}</span>
+        </div>
+      `
+      : '';
+
     dropdownEl.innerHTML = `
       <div class="autocomplete-header">
-        <span>🕒 Ostatnie lokalizacje</span>
-        <button type="button" class="autocomplete-clear-btn">Wyczyść</button>
+        <span>🕒 Zapisane i ostatnie</span>
+        ${history.length > 0 ? '<button type="button" class="autocomplete-clear-btn">Wyczyść</button>' : ''}
       </div>
+      ${homeRowHtml}
       ${history
         .map(
           (h, i) => `
@@ -320,6 +334,16 @@ function attachAutocomplete(inputEl, dropdownEl, onPick) {
         .join('')}
     `;
     dropdownEl.classList.remove('hidden');
+
+    const homeRow = dropdownEl.querySelector('[data-pick-home="1"]');
+    if (homeRow && home) {
+      homeRow.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        inputEl.value = home.label;
+        dropdownEl.classList.add('hidden');
+        onPick({ ...home });
+      });
+    }
 
     const clearBtn = dropdownEl.querySelector('.autocomplete-clear-btn');
     if (clearBtn) {
@@ -858,11 +882,15 @@ function setMobileTab(tab) {
 }
 
 // Settings Modal
+let pendingHomePlace = null;
+
 function openSettingsModal() {
   const s = state.settings;
   const radio = document.querySelector(`input[name="mapProvider"][value="${s.provider}"]`);
   if (radio) radio.checked = true;
   el.googleApiKeyInput.value = s.googleApiKey || '';
+  el.homeAddressInput.value = s.homeAddress?.label || '';
+  pendingHomePlace = s.homeAddress ? { ...s.homeAddress } : null;
   el.settingShowTraffic.checked = s.showTraffic !== false;
   el.settingAutoVoice.checked = s.autoVoice !== false;
   el.settingsModal.classList.remove('hidden');
@@ -880,6 +908,25 @@ async function handleSaveSettings() {
     showBanner('Aby użyć Google Maps Platform, wklej swój klucz API albo wybierz OpenStreetMap.', 'error');
     el.googleApiKeyInput.focus();
     return;
+  }
+
+  // Resolve home address if typed manually
+  const homeText = el.homeAddressInput.value.trim();
+  if (!homeText) {
+    state.settings.homeAddress = null;
+  } else if (pendingHomePlace && pendingHomePlace.label === homeText) {
+    state.settings.homeAddress = { ...pendingHomePlace };
+  } else {
+    el.saveSettingsBtn.disabled = true;
+    try {
+      const geo = await geocodeSingle(homeText, { useGoogle: selectedProvider === 'google' });
+      state.settings.homeAddress = { label: homeText, lat: geo.lat, lon: geo.lon };
+    } catch (err) {
+      el.saveSettingsBtn.disabled = false;
+      showBanner(`Adres domowy: ${err.message}`, 'error');
+      return;
+    }
+    el.saveSettingsBtn.disabled = false;
   }
 
   state.settings.provider = selectedProvider;
@@ -911,6 +958,68 @@ function bindEvents() {
   });
   attachAutocomplete(el.destInput, el.destDropdown, (place) => {
     state.destination = place;
+  });
+  attachAutocomplete(el.homeAddressInput, el.homeAddressDropdown, (place) => {
+    pendingHomePlace = { label: place.label, lat: place.lat, lon: place.lon };
+  });
+
+  // Quick Home Shortcuts ("🏠 Z domu" & "🏠 Do domu")
+  el.fromHomeBtn.addEventListener('click', () => {
+    const home = state.settings.homeAddress;
+    if (!home) {
+      openSettingsModal();
+      setTimeout(() => el.homeAddressInput.focus(), 80);
+      showBanner('Wpisz raz swój adres domowy w Ustawieniach — zapisze się prywatnie na tym urządzeniu.', 'info');
+      return;
+    }
+    state.origin = { ...home };
+    el.originInput.value = home.label;
+    if (el.destInput.value.trim()) {
+      planTrip();
+    } else {
+      el.destInput.focus();
+    }
+  });
+
+  el.toHomeBtn.addEventListener('click', () => {
+    const home = state.settings.homeAddress;
+    if (!home) {
+      openSettingsModal();
+      setTimeout(() => el.homeAddressInput.focus(), 80);
+      showBanner('Wpisz raz swój adres domowy w Ustawieniach — zapisze się prywatnie na tym urządzeniu.', 'info');
+      return;
+    }
+    state.destination = { ...home };
+    el.destInput.value = home.label;
+    const known = liveDrive.getLastPosition();
+    if (known) {
+      state.origin = { label: 'Moja lokalizacja', lat: known.lat, lon: known.lon };
+      el.originInput.value = 'Moja lokalizacja';
+      planTrip();
+      return;
+    }
+    if ('geolocation' in navigator) {
+      el.toHomeBtn.textContent = '🏠 Szukam GPS…';
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const lat = pos.coords.latitude;
+          const lon = pos.coords.longitude;
+          const name = (await reverseGeocode(lat, lon)) || 'Moja lokalizacja';
+          state.origin = { label: name, lat, lon };
+          el.originInput.value = name;
+          el.toHomeBtn.textContent = '🏠 Do domu';
+          planTrip();
+        },
+        () => {
+          el.toHomeBtn.textContent = '🏠 Do domu';
+          if (el.originInput.value.trim()) planTrip();
+          else el.originInput.focus();
+        },
+        { enableHighAccuracy: true, timeout: 8000 }
+      );
+    } else if (el.originInput.value.trim()) {
+      planTrip();
+    }
   });
 
   // Polish Voice Dictation for Origin & Destination (e.g. "IKEA Kraków", "Orlen Piotrków")
@@ -1002,30 +1111,52 @@ function bindEvents() {
     renderWaypoints();
   });
 
-  // Tactile Departure Picker: Day pills
+  // Tactile Departure Picker: Day pills (+0, +1, +2) and expandable Extra Days (+3..+6)
+  const applyDayOffset = (offsetDays) => {
+    const cur = new Date(state.departureMs);
+    const target = new Date();
+    target.setDate(target.getDate() + offsetDays);
+    target.setHours(cur.getHours(), cur.getMinutes(), 0, 0);
+    if (offsetDays === 0 && target.getTime() < Date.now()) {
+      setDepartureDate(new Date(), true);
+    } else {
+      setDepartureDate(target, true);
+    }
+  };
+
   el.dayPills.querySelectorAll('.day-pill[data-day-offset]').forEach((pill) => {
     pill.addEventListener('click', () => {
-      const offsetDays = parseInt(pill.dataset.dayOffset, 10) || 0;
-      const cur = new Date(state.departureMs);
-      const target = new Date();
-      target.setDate(target.getDate() + offsetDays);
-      target.setHours(cur.getHours(), cur.getMinutes(), 0, 0);
-      // If picking Today and chosen hour is already in the past, snap to now
-      if (offsetDays === 0 && target.getTime() < Date.now()) {
-        setDepartureDate(new Date(), true);
-      } else {
-        setDepartureDate(target, true);
-      }
+      el.extraDaysRow.classList.add('hidden');
+      applyDayOffset(parseInt(pill.dataset.dayOffset, 10) || 0);
     });
   });
 
-  // Custom date input
-  el.departureDateInput.addEventListener('change', () => {
-    if (!el.departureDateInput.value) return;
-    const [y, m, d] = el.departureDateInput.value.split('-').map(Number);
-    const cur = new Date(state.departureMs);
-    const target = new Date(y, m - 1, d, cur.getHours(), cur.getMinutes(), 0, 0);
-    setDepartureDate(target, true);
+  // Render +3..+6 forecast day pills when clicking "📅 Inna"
+  const renderExtraDays = () => {
+    const today = new Date();
+    el.extraDaysRow.innerHTML = [3, 4, 5, 6]
+      .map((offset) => {
+        const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset);
+        const label = d.toLocaleDateString('pl-PL', { weekday: 'short', day: 'numeric', month: 'numeric' });
+        return `<button type="button" class="day-pill" data-day-offset="${offset}">${escapeHtml(label)}</button>`;
+      })
+      .join('');
+
+    el.extraDaysRow.querySelectorAll('.day-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const off = parseInt(btn.dataset.dayOffset, 10) || 3;
+        applyDayOffset(off);
+        el.extraDaysRow.classList.add('hidden');
+      });
+    });
+  };
+  renderExtraDays();
+
+  el.customDateBtn.addEventListener('click', () => {
+    renderExtraDays();
+    el.extraDaysRow.classList.toggle('hidden');
+    // Re-sync active highlight
+    setDepartureDate(new Date(state.departureMs), false);
   });
 
   // -30m / +30m stepper buttons
@@ -1102,22 +1233,77 @@ function bindEvents() {
     });
   });
 
-  // Voice Briefing (manual button + automatic when launching Google Maps navigation!)
+  // Voice Briefing (manual button + automatic when launching Google Maps or Waze!)
   el.speakBriefingBtn.addEventListener('click', () => {
     if (state.route && state.evaluation) {
       speakRouteBriefing(state.route, state.evaluation.summary, state.evaluation.points, {
-        launchingGoogleMaps: false
+        launchingApp: null
       });
     }
   });
 
-  el.openGoogleMapsLink.addEventListener('click', () => {
-    if (state.route && state.evaluation) {
-      speakRouteBriefing(state.route, state.evaluation.summary, state.evaluation.points, {
-        launchingGoogleMaps: true
-      });
-    }
+  let pendingNavLaunch = null;
+  el.navLaunchNowBtn.addEventListener('click', () => {
+    if (pendingNavLaunch) pendingNavLaunch();
   });
+
+  const bindNavLaunch = (linkEl, appName) => {
+    linkEl.addEventListener('click', (e) => {
+      if (!state.route || !state.evaluation) return;
+      const targetUrl = linkEl.href;
+      if (!targetUrl) return;
+
+      const isMobile =
+        window.matchMedia('(max-width: 860px)').matches || /Android|iPhone|iPad/i.test(navigator.userAgent);
+
+      if (!isMobile) {
+        speakRouteBriefing(state.route, state.evaluation.summary, state.evaluation.points, {
+          launchingApp: appName
+        });
+        return;
+      }
+
+      // Mobile (Pixel / Android): finish speaking BEFORE switching to Google Maps / Waze
+      // so Android doesn't silence Chrome after the first word!
+      e.preventDefault();
+      let launched = false;
+      let safetyTimer = null;
+
+      const launchNow = () => {
+        if (launched) return;
+        launched = true;
+        clearTimeout(safetyTimer);
+        pendingNavLaunch = null;
+        el.navLaunchBanner.classList.add('hidden');
+        try {
+          window.speechSynthesis?.cancel();
+        } catch {
+          // ignore
+        }
+        window.location.href = targetUrl;
+      };
+
+      pendingNavLaunch = launchNow;
+      el.navLaunchText.textContent = `🔊 Czytam podsumowanie przed startem ${appName}…`;
+      el.navLaunchBanner.classList.remove('hidden');
+
+      safetyTimer = setTimeout(launchNow, 14000);
+
+      const started = speakRouteBriefing(state.route, state.evaluation.summary, state.evaluation.points, {
+        launchingApp: appName,
+        onEnd: () => {
+          setTimeout(launchNow, 250);
+        }
+      });
+
+      if (!started) {
+        launchNow();
+      }
+    });
+  };
+
+  bindNavLaunch(el.openGoogleMapsLink, 'Google Maps');
+  bindNavLaunch(el.openWazeLink, 'Waze');
 
   // Live Drive Mode toggle helper (desktop topbar + mobile bottom bar)
   const toggleLiveDriveMode = () => {
@@ -1310,12 +1496,19 @@ function bindEvents() {
 
   const updatePhoneQr = () => {
     const hasKey = Boolean(state.settings.googleApiKey?.trim());
-    el.qrIncludeKeyWrap.classList.toggle('hidden', !hasKey);
-    const includeKey = hasKey && el.qrIncludeKeyCheckbox.checked;
-    const finalUrl = includeKey
-      ? `${phoneBaseUrl}#gkey=${encodeURIComponent(state.settings.googleApiKey.trim())}`
-      : phoneBaseUrl;
-    el.phoneWifiUrlInput.value = includeKey ? `${phoneBaseUrl} (+ klucz Google Maps)` : phoneBaseUrl;
+    const hasHome = Boolean(state.settings.homeAddress?.label);
+    el.qrIncludeKeyWrap.classList.toggle('hidden', !hasKey && !hasHome);
+    const includePrivate = (hasKey || hasHome) && el.qrIncludeKeyCheckbox.checked;
+    const hashParts = [];
+    if (includePrivate && hasKey) {
+      hashParts.push(`gkey=${encodeURIComponent(state.settings.googleApiKey.trim())}`);
+    }
+    if (includePrivate && hasHome) {
+      hashParts.push(`home=${encodeURIComponent(JSON.stringify(state.settings.homeAddress))}`);
+    }
+    const finalUrl = hashParts.length > 0 ? `${phoneBaseUrl}#${hashParts.join('&')}` : phoneBaseUrl;
+    el.phoneWifiUrlInput.value =
+      hashParts.length > 0 ? `${phoneBaseUrl} (+ prywatne ustawienia)` : phoneBaseUrl;
     el.phoneWifiUrlInput.dataset.rawUrl = finalUrl;
     el.phoneQrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=6&data=${encodeURIComponent(finalUrl)}`;
   };
@@ -1378,25 +1571,37 @@ function stopLiveMode() {
   el.tabDriveBtn.classList.remove('drive-on');
 }
 
-// Import Google API key cleanly if scanned via QR #gkey=... (client-side only, never hits server)
+// Import Google API key & private home address cleanly if scanned via QR #hash (client-side only)
 function importKeyFromHashIfPresent() {
   const hash = window.location.hash || '';
-  const match = hash.match(/gkey=([^&]+)/);
-  if (!match) return false;
+  if (!hash || (!hash.includes('gkey=') && !hash.includes('home='))) return false;
+  let imported = false;
   try {
-    const key = decodeURIComponent(match[1]).trim();
-    if (key.length >= 20) {
-      state.settings.googleApiKey = key;
-      state.settings.provider = 'google';
+    const keyMatch = hash.match(/gkey=([^&]+)/);
+    if (keyMatch) {
+      const key = decodeURIComponent(keyMatch[1]).trim();
+      if (key.length >= 20) {
+        state.settings.googleApiKey = key;
+        state.settings.provider = 'google';
+        imported = true;
+      }
+    }
+    const homeMatch = hash.match(/home=([^&]+)/);
+    if (homeMatch) {
+      const parsedHome = JSON.parse(decodeURIComponent(homeMatch[1]));
+      if (parsedHome?.label && typeof parsedHome.lat === 'number' && typeof parsedHome.lon === 'number') {
+        state.settings.homeAddress = parsedHome;
+        imported = true;
+      }
+    }
+    if (imported) {
       saveSettings(state.settings);
-      // Immediately scrub key from URL bar
       history.replaceState(null, '', window.location.pathname + window.location.search);
-      return true;
     }
   } catch {
     // ignore malformed hash
   }
-  return false;
+  return imported;
 }
 
 // Bootstrap

@@ -114,11 +114,11 @@
                 <button type="button" class="day-pill active" data-day-offset="0">Dziś</button>
                 <button type="button" class="day-pill" data-day-offset="1">Jutro</button>
                 <button type="button" class="day-pill" data-day-offset="2">Pojutrze</button>
-                <label class="day-pill day-pill-custom" title="Wybierz inną datę (do 6 dni naprzód)">
+                <button type="button" id="customDateBtn" class="day-pill day-pill-custom" title="Wybierz dalszy dzień prognozy (+3 do +6 dni)">
                   📅 <span id="customDateLabel">Inna</span>
-                  <input id="departureDateInput" type="date" class="hidden-date-input" />
-                </label>
+                </button>
               </div>
+              <div id="extraDaysRow" class="extra-days-row hidden"></div>
 
               <!-- Time Stepper + Slider -->
               <div class="time-stepper-row">
@@ -149,9 +149,10 @@
               <span id="planSpinner" class="spinner hidden"></span>
             </button>
 
-            <!-- Preset Routes -->
+            <!-- Preset & Home Routes -->
             <div class="presets-row">
-              <span class="presets-label">Szybki test:</span>
+              <button type="button" id="fromHomeBtn" class="preset-pill preset-home" title="Ustaw Dom jako miejsce startu">🏠 Z domu</button>
+              <button type="button" id="toHomeBtn" class="preset-pill preset-home" title="Wyznacz trasę z bieżącej pozycji GPS do domu">🏠 Do domu</button>
               <button class="preset-pill" data-preset="waw-zak">Warszawa → Zakopane</button>
               <button class="preset-pill" data-preset="gda-kra">Gdańsk → Kraków</button>
               <button class="preset-pill" data-preset="wro-swi">Wrocław → Świnoujście</button>
@@ -329,6 +330,12 @@
       </section>
     </main>
 
+    <!-- Voice Launch Handoff Banner (Mobile: finishes spoken summary before handing off to Google Maps / Waze) -->
+    <div id="navLaunchBanner" class="nav-launch-banner hidden">
+      <span id="navLaunchText">🔊 Czytam podsumowanie trasy przed startem nawigacji…</span>
+      <button type="button" id="navLaunchNowBtn" class="apply-opt-btn">Otwórz od razu →</button>
+    </div>
+
     <!-- Mobile Bottom Navigation Bar (Pixel / Android style) -->
     <nav class="mobile-bottom-nav" aria-label="Nawigacja mobilna">
       <button type="button" id="tabRouteBtn" class="bottom-nav-btn active">
@@ -403,6 +410,17 @@
               </div>
             </label>
           </div>
+        </div>
+
+        <div class="setting-block">
+          <label for="homeAddressInput" class="field-label">🏠 Adres domowy (prywatny — zapisywany tylko na Twoim urządzeniu)</label>
+          <div class="autocomplete-wrap">
+            <input id="homeAddressInput" type="text" placeholder="np. ul. Przykładowa 10, Opole" autocomplete="off" />
+            <div id="homeAddressDropdown" class="autocomplete-list hidden"></div>
+          </div>
+          <p class="setting-help">
+            Przypina pozycję <strong>🏠 Dom</strong> na górze listy lokalizacji oraz aktywuje przyciski <strong>🏠 Z domu</strong> i <strong>🏠 Do domu</strong>. Nigdy nie trafia na GitHub.
+          </p>
         </div>
 
         <div class="setting-block">

@@ -80,6 +80,7 @@ export function loadLastRoute() {
 export const DEFAULT_SETTINGS = {
   provider: 'osm', // 'osm' | 'google'
   googleApiKey: '',
+  homeAddress: null, // { label, lat, lon } stored privately in localStorage only
   showTraffic: true,
   autoVoice: true,
   theme: 'dark' // 'dark' | 'light'
