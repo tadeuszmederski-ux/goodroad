@@ -26,7 +26,13 @@ import { computeDepartureOptions, evaluateRouteAtDeparture, fetchBatchWeather } 
 import { MapManager } from './maps/mapManager.js';
 import { RadarController } from './maps/radar.js';
 import { renderWeatherChart } from './ui/chart.js';
-import { LiveDriveController, speakRouteBriefing, startVoiceDictation } from './ui/voice.js';
+import {
+  LiveDriveController,
+  buildRouteBriefingText,
+  isSpeechRecognitionSupported,
+  speakRouteBriefing,
+  startVoiceDictation
+} from './ui/voice.js';
 
 // Register PWA Service Worker
 if ('serviceWorker' in navigator) {
@@ -110,6 +116,7 @@ const el = {
   openGoogleMapsLink: document.getElementById('openGoogleMapsLink'),
   openWazeLink: document.getElementById('openWazeLink'),
   speakBriefingBtn: document.getElementById('speakBriefingBtn'),
+  nativeOverlayPermBtn: document.getElementById('nativeOverlayPermBtn'),
   navLaunchBanner: document.getElementById('navLaunchBanner'),
   navLaunchText: document.getElementById('navLaunchText'),
   navLaunchNowBtn: document.getElementById('navLaunchNowBtn'),
@@ -642,6 +649,68 @@ async function loadRoadEventsForRoute(route) {
   }
 }
 
+function shortHazardTag(code, title) {
+  switch (code) {
+    case 'black_ice':
+    case 'freezing_rain':
+      return 'GOŁOLEDŹ';
+    case 'thunderstorm':
+      return 'BURZA';
+    case 'heavy_rain':
+    case 'aquaplaning':
+      return 'ULEWA';
+    case 'snow':
+      return 'ŚNIEG';
+    case 'fog':
+      return 'MGŁA';
+    case 'crosswind':
+    case 'strong_wind':
+      return 'WIATR';
+    default:
+      return (title || 'UWAGA').split(' ')[0].toUpperCase();
+  }
+}
+
+function buildNativeRoutePayload() {
+  if (!state.evaluation) return '';
+  const { points, summary } = state.evaluation;
+  const payload = {
+    summaryHeadline: summary?.headline || 'Dobra pogoda na trasie',
+    score: summary?.score ?? 100,
+    maxSeverity: summary?.maxSeverity ?? 0,
+    voiceEnabled: state.settings.autoVoice !== false,
+    checkpoints: (points || []).map((pt, idx) => {
+      const top = pt.hazard?.alerts?.[0] || null;
+      return {
+        index: idx,
+        lat: pt.lat,
+        lon: pt.lon,
+        distanceKm: Math.round((pt.distanceM || 0) / 1000),
+        placeName: pt.placeName || `${Math.round((pt.distanceM || 0) / 1000)} km trasy`,
+        etaText: formatClock(pt.etaMs),
+        temp: Math.round(pt.weather?.temp ?? 0),
+        severity: pt.hazard?.severity ?? 0,
+        icon: top?.icon || pt.hazard?.wmo?.icon || '✅',
+        alertCode: top?.code || '',
+        alertTitle: top?.title || '',
+        alertShort: top ? shortHazardTag(top.code, top.title) : '',
+        alertDetail: top?.detail || ''
+      };
+    })
+  };
+  return JSON.stringify(payload);
+}
+
+function refreshNativeOverlayPermissionUi() {
+  const bridge = window.GoodRoadAndroid;
+  if (!el.nativeOverlayPermBtn) return;
+  if (bridge && typeof bridge.canDrawOverlays === 'function' && !bridge.canDrawOverlays()) {
+    el.nativeOverlayPermBtn.classList.remove('hidden');
+  } else {
+    el.nativeOverlayPermBtn.classList.add('hidden');
+  }
+}
+
 function applyDepartureEvaluation(departureMs, fitBounds = false) {
   setDepartureDate(new Date(departureMs), false);
 
@@ -653,8 +722,14 @@ function applyDepartureEvaluation(departureMs, fitBounds = false) {
   state.selectedPointIndex = 0;
 
   liveDrive.setRoutePoints(evaluation.points, state.route?.coordinates);
+  try {
+    window.GoodRoadAndroid?.syncRoute?.(buildNativeRoutePayload());
+  } catch {
+    // ignore native bridge errors
+  }
 
   renderResults();
+  refreshNativeOverlayPermissionUi();
   mapManager.renderRoute(state.route, evaluation.points, { fitBounds });
 }
 
@@ -1027,9 +1102,40 @@ function bindEvents() {
   });
 
   // Polish Voice Dictation for Origin & Destination (e.g. "IKEA Kraków", "Orlen Piotrków")
+  const handleDictatedPlace = async (transcript, inputEl, targetKey) => {
+    inputEl.value = transcript;
+    state[targetKey] = null;
+    try {
+      const found = await geocodeSingle(transcript, { useGoogle: mapManager.activeProvider === 'google' });
+      state[targetKey] = found;
+      inputEl.value = found.label;
+      // If both origin & destination are now filled, automatically calculate the route!
+      if (el.originInput.value.trim() && el.destInput.value.trim()) {
+        planTrip();
+      }
+    } catch (err) {
+      showBanner(err.message, 'error');
+    }
+  };
+
+  window.addEventListener('goodroad-voice-result', (ev) => {
+    const detail = ev?.detail;
+    if (!detail?.text) return;
+    if (detail.target === 'origin') {
+      handleDictatedPlace(detail.text, el.originInput, 'origin');
+    } else if (detail.target === 'destination') {
+      handleDictatedPlace(detail.text, el.destInput, 'destination');
+    }
+  });
+
   const bindVoiceButton = (btn, inputEl, targetKey) => {
     let activeRec = null;
     btn.addEventListener('click', () => {
+      if (window.GoodRoadAndroid?.startNativeDictation && !isSpeechRecognitionSupported()) {
+        clearBanner();
+        window.GoodRoadAndroid.startNativeDictation(targetKey);
+        return;
+      }
       if (activeRec) {
         activeRec.stop();
         activeRec = null;
@@ -1042,21 +1148,7 @@ function bindEvents() {
           btn.textContent = '⏹';
           inputEl.placeholder = 'Słucham… powiedz nazwę firmy, adres lub miasto';
         },
-        onResult: async (transcript) => {
-          inputEl.value = transcript;
-          state[targetKey] = null;
-          try {
-            const found = await geocodeSingle(transcript, { useGoogle: mapManager.activeProvider === 'google' });
-            state[targetKey] = found;
-            inputEl.value = found.label;
-            // If both origin & destination are now filled, automatically calculate the route!
-            if (el.originInput.value.trim() && el.destInput.value.trim()) {
-              planTrip();
-            }
-          } catch (err) {
-            showBanner(err.message, 'error');
-          }
-        },
+        onResult: (transcript) => handleDictatedPlace(transcript, inputEl, targetKey),
         onError: (msg) => showBanner(msg, 'error'),
         onEnd: () => {
           activeRec = null;
@@ -1252,11 +1344,35 @@ function bindEvents() {
     if (pendingNavLaunch) pendingNavLaunch();
   });
 
+  // Native Android overlay permission button (hidden in normal browsers/PWA)
+  el.nativeOverlayPermBtn?.addEventListener('click', () => {
+    window.GoodRoadAndroid?.requestOverlayPermission?.();
+  });
+  window.addEventListener('goodroad-android-resume', refreshNativeOverlayPermissionUi);
+
   const bindNavLaunch = (linkEl, appName) => {
     linkEl.addEventListener('click', (e) => {
       if (!state.route || !state.evaluation) return;
       const targetUrl = linkEl.href;
       if (!targetUrl) return;
+
+      // Native GoodRoad Android APK: open Google Maps/Waze immediately, show floating weather pill
+      // over the map, and speak the Polish route briefing in background 30 seconds after launch!
+      if (window.GoodRoadAndroid?.launchNavigationWithOverlay) {
+        e.preventDefault();
+        const delayedBriefing = buildRouteBriefingText(state.route, state.evaluation.summary, {
+          launchingApp: appName,
+          isDelayedOverlay: true
+        });
+        window.GoodRoadAndroid.launchNavigationWithOverlay(
+          appName,
+          targetUrl,
+          delayedBriefing,
+          buildNativeRoutePayload(),
+          30
+        );
+        return;
+      }
 
       const isAndroid = /Android/i.test(navigator.userAgent);
       const isMobile =
@@ -1325,6 +1441,9 @@ function bindEvents() {
         el.liveVoiceToggle.classList.toggle('active', state.settings.autoVoice);
         el.liveVoiceToggle.textContent = state.settings.autoVoice ? '🔊 Głos WŁ.' : '🔇 Głos WYŁ.';
         setMobileTab('map');
+        if (window.GoodRoadAndroid?.startFloatingOverlayOnly && state.evaluation) {
+          window.GoodRoadAndroid.startFloatingOverlayOnly(buildNativeRoutePayload());
+        }
       }
     }
   };
@@ -1572,6 +1691,11 @@ function bindEvents() {
 
 function stopLiveMode() {
   liveDrive.stop();
+  try {
+    window.GoodRoadAndroid?.stopDriveOverlay?.();
+  } catch {
+    // ignore
+  }
   mapManager.clearCarPosition();
   el.liveHud.classList.add('hidden');
   el.driveModeBtn.classList.remove('active');

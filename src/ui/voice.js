@@ -52,22 +52,24 @@ function cleanPlaceForSpeech(placeName) {
   return String(placeName).replace(/^Ok\.\s*/i, 'okolicach ');
 }
 
-export function speakRouteBriefing(route, summary, points = [], { launchingApp = null, onStart, onEnd } = {}) {
+export function buildRouteBriefingText(route, summary, { launchingApp = null, isDelayedOverlay = false } = {}) {
   const distKm = Math.round(route.totalDistanceM / 1000);
   const durText = formatDuration(route.totalDurationS)
     .replace(' h ', ' godzin ')
     .replace(' h', ' godzin')
     .replace(' min', ' minut');
 
-  let msg = launchingApp
-    ? `Trasa ${distKm} kilometrów, ${durText}. `
-    : `Podsumowanie trasy GoodRoad. Dystans ${distKm} kilometrów, szacowany czas przejazdu ${durText}. `;
+  let msg = isDelayedOverlay
+    ? `Podsumowanie GoodRoad. Trasa ${distKm} kilometrów, ${durText}. `
+    : launchingApp
+      ? `Trasa ${distKm} kilometrów, ${durText}. `
+      : `Podsumowanie trasy GoodRoad. Dystans ${distKm} kilometrów, szacowany czas przejazdu ${durText}. `;
 
   if (route.trafficDelayS >= 180) {
     msg += `W tym ${Math.round(route.trafficDelayS / 60)} minut w korkach. `;
   }
 
-  if (!launchingApp) {
+  if (!launchingApp && !isDelayedOverlay) {
     msg += `Ocena pogody: ${summary.score} na 100. `;
   }
 
@@ -98,10 +100,17 @@ export function speakRouteBriefing(route, summary, points = [], { launchingApp =
     }
   }
 
-  if (launchingApp) {
+  if (isDelayedOverlay) {
+    msg += 'Szerokiej drogi!';
+  } else if (launchingApp) {
     msg += `Uruchamiam ${launchingApp}, szerokiej drogi!`;
   }
 
+  return msg;
+}
+
+export function speakRouteBriefing(route, summary, points = [], { launchingApp = null, onStart, onEnd } = {}) {
+  const msg = buildRouteBriefingText(route, summary, { launchingApp, isDelayedOverlay: false });
   return speakPolish(msg, { onStart, onEnd });
 }
 
