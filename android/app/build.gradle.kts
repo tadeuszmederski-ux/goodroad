@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+val releaseKeystorePath = System.getenv("GOODROAD_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+val releaseKeystorePass = System.getenv("GOODROAD_KEYSTORE_PASS")?.takeIf { it.isNotBlank() }
+val hasReleaseKeystore =
+    releaseKeystorePath != null && releaseKeystorePass != null && file(releaseKeystorePath).exists()
+
 android {
     namespace = "pl.ekoinfo.goodroad"
     compileSdk = 35
@@ -11,14 +17,30 @@ android {
         applicationId = "pl.ekoinfo.goodroad"
         minSdk = 26
         targetSdk = 35
-        versionCode = 122
+        versionCode = 122 + ciRunNumber
         versionName = "1.2"
+    }
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePass
+                storeType = "PKCS12"
+                keyAlias = "goodroad"
+                keyPassword = releaseKeystorePass
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false

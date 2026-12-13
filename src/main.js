@@ -182,7 +182,8 @@ const el = {
   settingShowTraffic: document.getElementById('settingShowTraffic'),
   settingAutoVoice: document.getElementById('settingAutoVoice'),
   clearKeyBtn: document.getElementById('clearKeyBtn'),
-  saveSettingsBtn: document.getElementById('saveSettingsBtn')
+  saveSettingsBtn: document.getElementById('saveSettingsBtn'),
+  nativeUpdateBlock: document.getElementById('nativeUpdateBlock')
 };
 
 // Map Manager & Live Drive Controller
@@ -1065,6 +1066,10 @@ function openSettingsModal() {
   pendingHomePlace = s.homeAddress ? { ...s.homeAddress } : null;
   el.settingShowTraffic.checked = s.showTraffic !== false;
   el.settingAutoVoice.checked = s.autoVoice !== false;
+  if (el.nativeUpdateBlock) {
+    const showApkBlock = Boolean(window.GoodRoadAndroid) || /Android/i.test(navigator.userAgent);
+    el.nativeUpdateBlock.classList.toggle('hidden', !showApkBlock);
+  }
   el.settingsModal.classList.remove('hidden');
 }
 
