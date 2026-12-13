@@ -269,16 +269,16 @@ function setDepartureDate(date, reevaluate = false) {
   const startOfTarget = new Date(clamped.getFullYear(), clamped.getMonth(), clamped.getDate());
   const dayDiff = Math.round((startOfTarget - startOfToday) / 86_400_000);
 
-  el.dayPills.querySelectorAll('.day-pill').forEach((p) => p.classList.remove('active'));
-  el.extraDaysRow.querySelectorAll('.day-pill').forEach((p) => p.classList.remove('active'));
+  el.dayPills?.querySelectorAll('.day-pill').forEach((p) => p.classList.remove('active'));
+  el.extraDaysRow?.querySelectorAll('.day-pill').forEach((p) => p.classList.remove('active'));
   if (dayDiff >= 0 && dayDiff <= 2) {
-    const pill = el.dayPills.querySelector(`.day-pill[data-day-offset="${dayDiff}"]`);
+    const pill = el.dayPills?.querySelector(`.day-pill[data-day-offset="${dayDiff}"]`);
     if (pill) pill.classList.add('active');
-    el.customDateLabel.textContent = 'Inna';
+    if (el.customDateLabel) el.customDateLabel.textContent = 'Inna';
   } else {
-    el.customDateBtn.classList.add('active');
-    el.customDateLabel.textContent = clamped.toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' });
-    const extraPill = el.extraDaysRow.querySelector(`.day-pill[data-day-offset="${dayDiff}"]`);
+    el.customDateBtn?.classList.add('active');
+    if (el.customDateLabel) el.customDateLabel.textContent = clamped.toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' });
+    const extraPill = el.extraDaysRow?.querySelector(`.day-pill[data-day-offset="${dayDiff}"]`);
     if (extraPill) extraPill.classList.add('active');
   }
 
@@ -959,12 +959,14 @@ function bindEvents() {
   attachAutocomplete(el.destInput, el.destDropdown, (place) => {
     state.destination = place;
   });
-  attachAutocomplete(el.homeAddressInput, el.homeAddressDropdown, (place) => {
-    pendingHomePlace = { label: place.label, lat: place.lat, lon: place.lon };
-  });
+  if (el.homeAddressInput && el.homeAddressDropdown) {
+    attachAutocomplete(el.homeAddressInput, el.homeAddressDropdown, (place) => {
+      pendingHomePlace = { label: place.label, lat: place.lat, lon: place.lon };
+    });
+  }
 
   // Quick Home Shortcuts ("🏠 Z domu" & "🏠 Do domu")
-  el.fromHomeBtn.addEventListener('click', () => {
+  el.fromHomeBtn?.addEventListener('click', () => {
     const home = state.settings.homeAddress;
     if (!home) {
       openSettingsModal();
@@ -981,7 +983,7 @@ function bindEvents() {
     }
   });
 
-  el.toHomeBtn.addEventListener('click', () => {
+  el.toHomeBtn?.addEventListener('click', () => {
     const home = state.settings.homeAddress;
     if (!home) {
       openSettingsModal();
@@ -1124,15 +1126,16 @@ function bindEvents() {
     }
   };
 
-  el.dayPills.querySelectorAll('.day-pill[data-day-offset]').forEach((pill) => {
+  el.dayPills?.querySelectorAll('.day-pill[data-day-offset]').forEach((pill) => {
     pill.addEventListener('click', () => {
-      el.extraDaysRow.classList.add('hidden');
+      el.extraDaysRow?.classList.add('hidden');
       applyDayOffset(parseInt(pill.dataset.dayOffset, 10) || 0);
     });
   });
 
   // Render +3..+6 forecast day pills when clicking "📅 Inna"
   const renderExtraDays = () => {
+    if (!el.extraDaysRow) return;
     const today = new Date();
     el.extraDaysRow.innerHTML = [3, 4, 5, 6]
       .map((offset) => {
@@ -1152,9 +1155,9 @@ function bindEvents() {
   };
   renderExtraDays();
 
-  el.customDateBtn.addEventListener('click', () => {
+  el.customDateBtn?.addEventListener('click', () => {
     renderExtraDays();
-    el.extraDaysRow.classList.toggle('hidden');
+    el.extraDaysRow?.classList.toggle('hidden');
     // Re-sync active highlight
     setDepartureDate(new Date(state.departureMs), false);
   });
@@ -1243,7 +1246,7 @@ function bindEvents() {
   });
 
   let pendingNavLaunch = null;
-  el.navLaunchNowBtn.addEventListener('click', () => {
+  el.navLaunchNowBtn?.addEventListener('click', () => {
     if (pendingNavLaunch) pendingNavLaunch();
   });
 
