@@ -80,11 +80,14 @@ export class OsmMapRenderer {
     this.radarVisible = false;
     this.showWind = true;
     this.showRoadEvents = true;
+    this.showFuelStations = true;
     this.overlayMode = 'both';
     this.routeGroup = null;
     this.eventsGroup = null;
+    this.fuelGroup = null;
     this.markers = [];
     this.lastRoadEvents = [];
+    this.lastFuelStations = [];
     this.carMarker = null;
     this.routeBounds = null;
     this.theme = 'dark';
@@ -108,6 +111,7 @@ export class OsmMapRenderer {
 
     this.routeGroup = L.layerGroup().addTo(this.map);
     this.eventsGroup = L.layerGroup().addTo(this.map);
+    this.fuelGroup = L.layerGroup().addTo(this.map);
     this.setTheme(theme);
 
     if (typeof ResizeObserver !== 'undefined') {
@@ -172,6 +176,41 @@ export class OsmMapRenderer {
           { offset: [0, -10] }
         )
         .addTo(this.eventsGroup);
+    }
+  }
+
+  setFuelStationsVisible(visible) {
+    this.showFuelStations = visible;
+    this.renderFuelStations(this.lastFuelStations);
+  }
+
+  renderFuelStations(stations) {
+    this.lastFuelStations = stations || [];
+    if (!this.fuelGroup) return;
+    this.fuelGroup.clearLayers();
+    if (!this.showFuelStations) return;
+
+    const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    for (const st of this.lastFuelStations) {
+      const icon = L.divIcon({
+        html: `<div class="gr-event-pin gr-event-fuel">⛽</div>`,
+        className: '',
+        iconSize: [0, 0]
+      });
+      const badges = [
+        st.is24h ? '<strong>24/7</strong>' : '',
+        `${st.sideIcon} ${esc(st.sideLabel)}`,
+        st.hasLpg ? 'LPG' : ''
+      ]
+        .filter(Boolean)
+        .join(' • ');
+      L.marker([st.lat, st.lon], { icon, zIndexOffset: 205 })
+        .bindPopup(
+          `<div style="min-width:165px;"><strong>⛽ ${esc(st.brand)}</strong>${st.extraName ? `<div style="font-size:0.76rem;color:#cbd5e1;">${esc(st.extraName)}</div>` : ''}<div style="color:#94a3b8;font-size:0.75rem;margin-top:2px;">${st.distanceKm} km trasy (~${st.offsetM} m od drogi)</div><div style="margin-top:4px;font-size:0.75rem;">${badges}</div></div>`,
+          { offset: [0, -10] }
+        )
+        .addTo(this.fuelGroup);
     }
   }
 

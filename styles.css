@@ -1627,6 +1627,50 @@ input:focus {
   border: 1.5px solid #fbbf24;
 }
 
+.gr-event-fuel {
+  background: #0c4a6e;
+  color: #e0f2fe;
+  border: 1.5px solid #38bdf8;
+}
+
+.fuel-stations-list {
+  max-height: 225px;
+}
+
+.fuel-row-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.fuel-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.66rem;
+  background: var(--bg-card-2);
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+}
+
+.fuel-tag-24 {
+  background: var(--ok-bg);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: var(--ok);
+}
+
+.fuel-tag-side {
+  background: var(--accent-soft);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: var(--accent);
+}
+
 /* Road Events Sidebar List */
 .road-events-list {
   display: flex;

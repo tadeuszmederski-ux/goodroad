@@ -83,6 +83,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         val index: Int,
         val lat: Double,
         val lon: Double,
+        val distanceM: Int,
         val distanceKm: Int,
         val placeName: String,
         val etaText: String,
@@ -95,6 +96,16 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         val alertDetail: String
     )
 
+    private data class FuelStation(
+        val lat: Double,
+        val lon: Double,
+        val routeDistM: Int,
+        val distanceKm: Int,
+        val brand: String,
+        val is24h: Boolean,
+        val sideShort: String
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var delayedBriefingRunnable: Runnable? = null
 
@@ -104,6 +115,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     private var pillBackground: GradientDrawable? = null
     private var pillTitleView: TextView? = null
     private var pillSubView: TextView? = null
+    private var pillFuelView: TextView? = null
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -115,6 +127,8 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     private var locationListening = false
 
     private var checkpoints: List<RouteCheckpoint> = emptyList()
+    private var fuelStations: List<FuelStation> = emptyList()
+    private var lastCarLocation: Location? = null
     private var summaryHeadline: String = "Dobra pogoda na trasie"
     private var voiceEnabled: Boolean = true
     private var currentSpeakSummary: String = "GoodRoad monitoruje pogodę na Twojej trasie."
@@ -291,6 +305,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                             index = item.optInt("index", i),
                             lat = item.optDouble("lat", 0.0),
                             lon = item.optDouble("lon", 0.0),
+                            distanceM = item.optInt("distanceM", item.optInt("distanceKm", 0) * 1000),
                             distanceKm = item.optInt("distanceKm", 0),
                             placeName = item.optString("placeName", "Punkt trasy"),
                             etaText = item.optString("etaText", ""),
@@ -306,13 +321,59 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                 }
             }
             checkpoints = parsed
+
+            val fuelArr = root.optJSONArray("fuelStations")
+            val parsedFuel = ArrayList<FuelStation>()
+            if (fuelArr != null) {
+                for (i in 0 until fuelArr.length()) {
+                    val st = fuelArr.optJSONObject(i) ?: continue
+                    parsedFuel.add(
+                        FuelStation(
+                            lat = st.optDouble("lat", 0.0),
+                            lon = st.optDouble("lon", 0.0),
+                            routeDistM = st.optInt("routeDistM", st.optInt("distanceKm", 0) * 1000),
+                            distanceKm = st.optInt("distanceKm", 0),
+                            brand = st.optString("brand", "Stacja paliw"),
+                            is24h = st.optBoolean("is24h", false),
+                            sideShort = st.optString("sideShort", "")
+                        )
+                    )
+                }
+            }
+            fuelStations = parsedFuel
             announcedKeys.clear()
         } catch (_: Exception) {
             // ignore malformed JSON
         }
     }
 
+    private fun formatFuelLine(station: FuelStation?, distMeters: Float? = null): String? {
+        if (station == null) return null
+        val distPart = when {
+            distMeters != null && distMeters < 850f -> "< 1 km"
+            distMeters != null -> "${max(1, (distMeters / 1000f).roundToInt())} km"
+            else -> "${max(1, station.distanceKm)} km"
+        }
+        return buildString {
+            append("⛽ ")
+            append(station.brand)
+            if (station.is24h) append(" 24/7")
+            append(" • ")
+            append(distPart)
+            if (station.sideShort.isNotBlank()) {
+                append(" • ")
+                append(station.sideShort)
+            }
+        }
+    }
+
     private fun refreshInitialPillState() {
+        val loc = lastCarLocation
+        if (loc != null && checkpoints.isNotEmpty()) {
+            onLocationChanged(loc)
+            return
+        }
+        val fuelText = formatFuelLine(fuelStations.firstOrNull(), null)
         val firstHazard = checkpoints.firstOrNull { it.severity >= 1 }
         if (firstHazard != null) {
             val distTxt = if (firstHazard.distanceKm <= 2) "Start" else "${firstHazard.distanceKm} km"
@@ -324,14 +385,14 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             }
             currentSpeakSummary =
                 "Najbliższe zagrożenie za około ${firstHazard.distanceKm} kilometrów, w okolicach ${firstHazard.placeName}: ${firstHazard.alertTitle}. ${firstHazard.alertDetail}"
-            updateOverlayUi(title, sub, firstHazard.severity)
+            updateOverlayUi(title, sub, fuelText, firstHazard.severity)
             updateNotification("$title ($sub)")
         } else {
             val lastKm = checkpoints.lastOrNull()?.distanceKm ?: 0
             val title = if (lastKm > 0) "✅ Czysto • $lastKm km" else "✅ GoodRoad aktywny"
             val sub = summaryHeadline.ifBlank { "Brak zagrożeń pogodowych" }
             currentSpeakSummary = "Na całej trasie dobra pogoda bez ostrzeżeń. Szerokiej drogi!"
-            updateOverlayUi(title, sub, 0)
+            updateOverlayUi(title, sub, fuelText, 0)
             updateNotification("$title — $sub")
         }
     }
@@ -402,8 +463,25 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             text = "Monitoruję pogodę • dotknij: głos"
         }
 
+        val fuelTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#38BDF8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTypeface(null, Typeface.BOLD)
+            maxLines = 1
+            maxWidth = dp(240)
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(2)
+            }
+        }
+
         textCol.addView(titleTv)
         textCol.addView(subTv)
+        textCol.addView(fuelTv)
 
         val closeBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -502,6 +580,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             overlayParams = params
             pillTitleView = titleTv
             pillSubView = subTv
+            pillFuelView = fuelTv
         } catch (_: Exception) {
             overlayView = null
         }
@@ -524,10 +603,16 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         }
     }
 
-    private fun updateOverlayUi(title: String, subtitle: String, severity: Int) {
+    private fun updateOverlayUi(title: String, subtitle: String, fuelLine: String?, severity: Int) {
         mainHandler.post {
             pillTitleView?.text = title
             pillSubView?.text = subtitle
+            if (!fuelLine.isNullOrBlank()) {
+                pillFuelView?.text = fuelLine
+                pillFuelView?.visibility = View.VISIBLE
+            } else {
+                pillFuelView?.visibility = View.GONE
+            }
             pillBackground?.setStroke(dp(2), severityBorderColor(severity))
             overlayView?.visibility = if (isAppInForeground) View.GONE else View.VISIBLE
         }
@@ -665,7 +750,52 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         locationListening = false
     }
 
+    private fun estimateCarRouteDistM(location: Location, closestIdx: Int): Int {
+        val cp = checkpoints[closestIdx]
+        if (checkpoints.size < 2) return cp.distanceM
+
+        fun projectSegment(a: RouteCheckpoint, b: RouteCheckpoint): Pair<Double, Double> {
+            val cosLat = kotlin.math.cos(Math.toRadians(a.lat))
+            val ax = a.lon * cosLat
+            val ay = a.lat
+            val bx = b.lon * cosLat
+            val by = b.lat
+            val px = location.longitude * cosLat
+            val py = location.latitude
+            val dx = bx - ax
+            val dy = by - ay
+            val lenSq = dx * dx + dy * dy
+            if (lenSq <= 1e-12) return Pair(0.0, Double.MAX_VALUE)
+            val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0.0, 1.0)
+            val projX = ax + t * dx
+            val projY = ay + t * dy
+            val errSq = (px - projX) * (px - projX) + (py - projY) * (py - projY)
+            return Pair(t, errSq)
+        }
+
+        var bestDistM = cp.distanceM
+        var bestErr = Double.MAX_VALUE
+
+        if (closestIdx > 0) {
+            val a = checkpoints[closestIdx - 1]
+            val (t, err) = projectSegment(a, cp)
+            if (err < bestErr) {
+                bestErr = err
+                bestDistM = (a.distanceM + t * (cp.distanceM - a.distanceM)).roundToInt()
+            }
+        }
+        if (closestIdx + 1 < checkpoints.size) {
+            val b = checkpoints[closestIdx + 1]
+            val (t, err) = projectSegment(cp, b)
+            if (err < bestErr) {
+                bestDistM = (cp.distanceM + t * (b.distanceM - cp.distanceM)).roundToInt()
+            }
+        }
+        return bestDistM
+    }
+
     override fun onLocationChanged(location: Location) {
+        lastCarLocation = location
         if (checkpoints.isEmpty()) return
 
         val distBuf = FloatArray(1)
@@ -678,6 +808,22 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                 minDist = distBuf[0]
                 closestIdx = i
             }
+        }
+
+        // Nearest upcoming roadside fuel station ahead of the car
+        val carRouteDistM = estimateCarRouteDistM(location, closestIdx)
+        val nextFuel = fuelStations.firstOrNull { it.routeDistM >= carRouteDistM - 250 }
+        val fuelLine = if (nextFuel != null) {
+            Location.distanceBetween(location.latitude, location.longitude, nextFuel.lat, nextFuel.lon, distBuf)
+            formatFuelLine(nextFuel, distBuf[0])
+        } else {
+            null
+        }
+        val fuelSpeakSuffix = if (nextFuel != null) {
+            val kmFuel = max(1, (distBuf[0] / 1000f).roundToInt())
+            " Najbliższa stacja paliw: ${nextFuel.brand}, za około $kmFuel kilometrów."
+        } else {
+            ""
         }
 
         // Look ahead from current position for the nearest upcoming hazard checkpoint
@@ -695,9 +841,10 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             val remKm = max(1, (distBuf[0] / 1000f).roundToInt())
             val title = "✅ Czysto • $remKm km"
             val sub = "Dobra pogoda do celu"
-            currentSpeakSummary = "Dobra pogoda do celu, pozostało około $remKm kilometrów. Brak ostrzeżeń."
-            updateOverlayUi(title, sub, 0)
-            updateNotification("$title — $sub")
+            currentSpeakSummary =
+                "Dobra pogoda do celu, pozostało około $remKm kilometrów. Brak ostrzeżeń.$fuelSpeakSuffix"
+            updateOverlayUi(title, sub, fuelLine, 0)
+            updateNotification(if (fuelLine != null) "$title | $fuelLine" else "$title — $sub")
             return
         }
 
@@ -710,10 +857,10 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             if (upcomingHazard.etaText.isNotBlank()) append(" • ${upcomingHazard.etaText}")
         }
         currentSpeakSummary =
-            "Za około $distKm kilometrów, w okolicach ${upcomingHazard.placeName}, ${upcomingHazard.alertTitle}. ${upcomingHazard.alertDetail}"
+            "Za około $distKm kilometrów, w okolicach ${upcomingHazard.placeName}, ${upcomingHazard.alertTitle}. ${upcomingHazard.alertDetail}$fuelSpeakSuffix"
 
-        updateOverlayUi(title, sub, upcomingHazard.severity)
-        updateNotification("$title ($sub)")
+        updateOverlayUi(title, sub, fuelLine, upcomingHazard.severity)
+        updateNotification(if (fuelLine != null) "$title | $fuelLine" else "$title ($sub)")
 
         val key = "${upcomingHazard.index}-${upcomingHazard.alertCode}"
         if (voiceEnabled && distKm <= ANNOUNCE_RADIUS_KM && !announcedKeys.contains(key)) {

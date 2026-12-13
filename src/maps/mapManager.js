@@ -13,6 +13,7 @@ export class MapManager {
     this.lastRoute = null;
     this.lastPoints = null;
     this.lastRoadEvents = [];
+    this.lastFuelStations = [];
     this.theme = 'dark';
     this.showTraffic = true;
   }
@@ -54,6 +55,9 @@ export class MapManager {
     if (this.lastRoadEvents.length > 0) {
       this.active.renderRoadEvents(this.lastRoadEvents);
     }
+    if (this.lastFuelStations.length > 0) {
+      this.active.renderFuelStations(this.lastFuelStations);
+    }
     this.active.resize();
   }
 
@@ -91,6 +95,16 @@ export class MapManager {
   renderRoadEvents(events) {
     this.lastRoadEvents = events || [];
     this.active.renderRoadEvents(this.lastRoadEvents);
+  }
+
+  setFuelStationsVisible(visible) {
+    this.osm.setFuelStationsVisible(visible);
+    this.google.setFuelStationsVisible(visible);
+  }
+
+  renderFuelStations(stations) {
+    this.lastFuelStations = stations || [];
+    this.active.renderFuelStations(this.lastFuelStations);
   }
 
   focusLatLon(lat, lon, zoom = 11) {

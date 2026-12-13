@@ -125,12 +125,15 @@ export class GoogleMapRenderer {
     this.radarVisible = false;
     this.showWind = true;
     this.showRoadEvents = true;
+    this.showFuelStations = true;
     this.overlayMode = 'both'; // 'both' | 'weather' | 'traffic'
     this.infoWindow = null;
     this.polylines = [];
     this.overlays = [];
     this.eventOverlays = [];
+    this.fuelOverlays = [];
     this.lastRoadEvents = [];
+    this.lastFuelStations = [];
     this.carMarker = null;
     this.routeBounds = null;
     this.theme = 'dark';
@@ -217,6 +220,48 @@ export class GoogleMapRenderer {
           </div>
         `);
         this.infoWindow.setPosition({ lat: ev.lat, lng: ev.lon });
+        this.infoWindow.open(this.map);
+      });
+    });
+  }
+
+  setFuelStationsVisible(visible) {
+    this.showFuelStations = visible;
+    this.renderFuelStations(this.lastFuelStations);
+  }
+
+  clearFuelStations() {
+    for (const o of this.fuelOverlays) o.setMap(null);
+    this.fuelOverlays = [];
+  }
+
+  renderFuelStations(stations) {
+    this.lastFuelStations = stations || [];
+    this.clearFuelStations();
+    if (!this.map || !window.google?.maps || !this.showFuelStations) return;
+
+    const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    this.fuelOverlays = this.lastFuelStations.map((st) => {
+      const html = `<div class="gr-event-pin gr-event-fuel" title="⛽ ${esc(st.brand)} (${st.distanceKm} km)">⛽</div>`;
+      return this.createHtmlOverlay(st.lat, st.lon, html, () => {
+        if (!this.infoWindow) return;
+        const tags = [
+          st.is24h ? '<span style="background:#dcfce7;color:#166534;padding:1px 6px;border-radius:999px;font-weight:700;font-size:11px;">24/7</span>' : '',
+          `<span style="background:#e0f2fe;color:#075985;padding:1px 6px;border-radius:999px;font-weight:700;font-size:11px;">${st.sideIcon} ${esc(st.sideLabel)}</span>`,
+          st.hasLpg ? '<span style="background:#fef3c7;color:#92400e;padding:1px 6px;border-radius:999px;font-weight:700;font-size:11px;">LPG</span>' : ''
+        ]
+          .filter(Boolean)
+          .join(' ');
+        this.infoWindow.setContent(`
+          <div style="color:#0f172a;font-family:Inter,sans-serif;font-size:13px;min-width:175px;">
+            <div style="font-weight:800;">⛽ ${esc(st.brand)}</div>
+            ${st.extraName ? `<div style="color:#334155;font-size:12px;margin-top:1px;">${esc(st.extraName)}</div>` : ''}
+            <div style="color:#475569;font-size:12px;margin-top:3px;">${st.distanceKm} km trasy • ~${st.offsetM} m od drogi</div>
+            <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px;">${tags}</div>
+          </div>
+        `);
+        this.infoWindow.setPosition({ lat: st.lat, lng: st.lon });
         this.infoWindow.open(this.map);
       });
     });

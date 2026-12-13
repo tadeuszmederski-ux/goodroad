@@ -21,7 +21,7 @@ import {
 } from './config.js';
 import { enrichCheckpointNames, geocodeSingle, reverseGeocode, searchPlaces } from './geocoding.js';
 import { buildNavigationLinks, calculateRoute, resetGoogleRoutesCache, sampleRouteCheckpoints } from './routing.js';
-import { fetchRoadEventsAlongRoute } from './roadEvents.js';
+import { fetchFuelStationsAlongRoute, fetchRoadEventsAlongRoute } from './roadEvents.js';
 import { computeDepartureOptions, evaluateRouteAtDeparture, fetchBatchWeather } from './weather.js';
 import { MapManager } from './maps/mapManager.js';
 import { RadarController } from './maps/radar.js';
@@ -53,6 +53,7 @@ const state = {
   weatherSeries: null,
   evaluation: null,
   departureOptions: null,
+  fuelStations: [],
   selectedPointIndex: 0
 };
 
@@ -132,6 +133,10 @@ const el = {
   roadEventsStatus: document.getElementById('roadEventsStatus'),
   roadEventsList: document.getElementById('roadEventsList'),
 
+  fuelStationsCard: document.getElementById('fuelStationsCard'),
+  fuelStationsStatus: document.getElementById('fuelStationsStatus'),
+  fuelStationsList: document.getElementById('fuelStationsList'),
+
   optimizerCallout: document.getElementById('optimizerCallout'),
   optimizerStrip: document.getElementById('optimizerStrip'),
   weatherChart: document.getElementById('weatherChart'),
@@ -144,6 +149,7 @@ const el = {
   trafficToggleBtn: document.getElementById('trafficToggleBtn'),
   windToggleBtn: document.getElementById('windToggleBtn'),
   eventsToggleBtn: document.getElementById('eventsToggleBtn'),
+  fuelToggleBtn: document.getElementById('fuelToggleBtn'),
   radarToggleBtn: document.getElementById('radarToggleBtn'),
   radarAnimBtn: document.getElementById('radarAnimBtn'),
   radarAnimIcon: document.getElementById('radarAnimIcon'),
@@ -591,6 +597,7 @@ async function planTrip() {
     });
 
     loadRoadEventsForRoute(route);
+    loadFuelStationsForRoute(route);
   } catch (err) {
     console.error(err);
     showBanner(err.message || 'Wystąpił błąd podczas wyznaczania trasy.', 'error');
@@ -653,6 +660,80 @@ async function loadRoadEventsForRoute(route) {
   }
 }
 
+let fuelStationsReqSeq = 0;
+
+async function loadFuelStationsForRoute(route) {
+  const seq = ++fuelStationsReqSeq;
+  state.fuelStations = [];
+  mapManager.renderFuelStations([]);
+  if (el.fuelStationsCard) el.fuelStationsCard.classList.remove('hidden');
+  if (el.fuelStationsStatus) el.fuelStationsStatus.textContent = 'Szukam stacji…';
+  if (el.fuelStationsList) el.fuelStationsList.innerHTML = '';
+
+  try {
+    const stations = await fetchFuelStationsAlongRoute(route);
+    if (seq !== fuelStationsReqSeq) return;
+
+    state.fuelStations = stations;
+    mapManager.renderFuelStations(stations);
+
+    // Push newly loaded roadside fuel stations to the native Android floating pill immediately
+    try {
+      window.GoodRoadAndroid?.syncRoute?.(buildNativeRoutePayload());
+    } catch {
+      // ignore
+    }
+
+    if (el.fuelStationsStatus) {
+      el.fuelStationsStatus.textContent = `${stations.length} przy drodze (≤250 m)`;
+    }
+
+    if (!el.fuelStationsList) return;
+    if (stations.length === 0) {
+      el.fuelStationsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Nie znaleziono stacji paliw bezpośrednio przy tej trasie (do 250 m).</div>`;
+      return;
+    }
+
+    el.fuelStationsList.innerHTML = stations
+      .map((st, idx) => {
+        const subBits = [
+          st.extraName ? `<span>${escapeHtml(st.extraName)}</span>` : '',
+          st.is24h ? '<span class="fuel-tag fuel-tag-24">24/7</span>' : '',
+          `<span class="fuel-tag fuel-tag-side">${st.sideIcon} ${escapeHtml(st.sideLabel)}</span>`,
+          st.hasLpg ? '<span class="fuel-tag">LPG</span>' : ''
+        ]
+          .filter(Boolean)
+          .join('');
+        return `
+          <div class="road-event-row" data-fuel-idx="${idx}">
+            <div class="road-event-left">
+              <span>⛽</span>
+              <div style="min-width:0;">
+                <div class="road-event-title">${escapeHtml(st.brand)}</div>
+                <div class="fuel-row-sub">${subBits}</div>
+              </div>
+            </div>
+            <span class="road-event-km">${st.distanceKm} km</span>
+          </div>
+        `;
+      })
+      .join('');
+
+    el.fuelStationsList.querySelectorAll('.road-event-row').forEach((row) => {
+      row.addEventListener('click', () => {
+        const st = stations[parseInt(row.dataset.fuelIdx, 10)];
+        if (st) {
+          setMobileTab('map');
+          setTimeout(() => mapManager.focusLatLon(st.lat, st.lon, 13), 100);
+        }
+      });
+    });
+  } catch {
+    if (seq !== fuelStationsReqSeq) return;
+    if (el.fuelStationsStatus) el.fuelStationsStatus.textContent = 'Chwilowo niedostępne';
+  }
+}
+
 function shortHazardTag(code, title) {
   switch (code) {
     case 'black_ice':
@@ -689,6 +770,7 @@ function buildNativeRoutePayload() {
         index: idx,
         lat: pt.lat,
         lon: pt.lon,
+        distanceM: Math.round(pt.distanceM || 0),
         distanceKm: Math.round((pt.distanceM || 0) / 1000),
         placeName: pt.placeName || `${Math.round((pt.distanceM || 0) / 1000)} km trasy`,
         etaText: formatClock(pt.etaMs),
@@ -700,7 +782,16 @@ function buildNativeRoutePayload() {
         alertShort: top ? shortHazardTag(top.code, top.title) : '',
         alertDetail: top?.detail || ''
       };
-    })
+    }),
+    fuelStations: (state.fuelStations || []).map((st) => ({
+      lat: st.lat,
+      lon: st.lon,
+      routeDistM: st.routeDistM,
+      distanceKm: st.distanceKm,
+      brand: st.brand,
+      is24h: Boolean(st.is24h),
+      sideShort: st.sideShort || ''
+    }))
   };
   return JSON.stringify(payload);
 }
@@ -1523,6 +1614,14 @@ function bindEvents() {
     el.eventsToggleBtn.classList.toggle('active', eventsOn);
     mapManager.setRoadEventsVisible(eventsOn);
     showMapToast(eventsOn ? '🚧 Utrudnienia: Włączone' : '🚧 Utrudnienia: Ukryte');
+  });
+
+  let fuelOn = true;
+  el.fuelToggleBtn?.addEventListener('click', () => {
+    fuelOn = !fuelOn;
+    el.fuelToggleBtn.classList.toggle('active', fuelOn);
+    mapManager.setFuelStationsVisible(fuelOn);
+    showMapToast(fuelOn ? '⛽ Stacje paliw przy drodze: Włączone' : '⛽ Stacje paliw: Ukryte');
   });
 
   // Live Radar (auto-refresh every 5 min + 2h cloud movement animation)

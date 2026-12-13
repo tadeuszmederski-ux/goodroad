@@ -11,7 +11,7 @@ android {
         applicationId = "pl.ekoinfo.goodroad"
         minSdk = 26
         targetSdk = 35
-        versionCode = 121
+        versionCode = 122
         versionName = "1.2"
     }
 
