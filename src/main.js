@@ -77,6 +77,10 @@ const el = {
   sidebarScroll: document.getElementById('sidebarScroll'),
   pullRefreshBar: document.getElementById('pullRefreshBar'),
   pullRefreshText: document.getElementById('pullRefreshText'),
+  apkUpdateBanner: document.getElementById('apkUpdateBanner'),
+  apkUpdateSub: document.getElementById('apkUpdateSub'),
+  apkUpdateLink: document.getElementById('apkUpdateLink'),
+  apkUpdateDismissBtn: document.getElementById('apkUpdateDismissBtn'),
   mobileSheetHandle: document.getElementById('mobileSheetHandle'),
 
   originInput: document.getElementById('originInput'),
@@ -623,51 +627,7 @@ async function loadRoadAndFuelForRoute(route) {
   if (el.fuelStationsStatus) el.fuelStationsStatus.textContent = 'Szukam stacji…';
   if (el.fuelStationsList) el.fuelStationsList.innerHTML = '';
 
-  try {
-    const res = await fetchRoadAndFuelAlongRoute(route);
-    if (seq !== roadEventsReqSeq) return; // outdated route
-
-    if (!res.ok) {
-      el.roadEventsStatus.textContent = 'Chwilowo niedostępne';
-      if (el.fuelStationsStatus) el.fuelStationsStatus.textContent = 'Chwilowo niedostępne';
-      return;
-    }
-
-    // 1. Roadworks
-    mapManager.renderRoadEvents(res.all);
-    liveDrive.setRoadEvents(res.all);
-    el.roadEventsStatus.textContent = `${res.roadworks.length} utr. (OSM)`;
-
-    if (res.all.length === 0) {
-      el.roadEventsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Brak zgłoszonych robót drogowych OSM bezpośrednio na tej trasie.</div>`;
-    } else {
-      el.roadEventsList.innerHTML = res.all
-        .map(
-          (ev, idx) => `
-            <div class="road-event-row" data-ev-idx="${idx}">
-              <div class="road-event-left">
-                <span>${ev.icon}</span>
-                <span class="road-event-title">${escapeHtml(ev.title)}</span>
-              </div>
-              <span class="road-event-km">${ev.distanceKm} km</span>
-            </div>
-          `
-        )
-        .join('');
-
-      el.roadEventsList.querySelectorAll('.road-event-row').forEach((row) => {
-        row.addEventListener('click', () => {
-          const ev = res.all[parseInt(row.dataset.evIdx, 10)];
-          if (ev) {
-            setMobileTab('map');
-            setTimeout(() => mapManager.focusLatLon(ev.lat, ev.lon), 100);
-          }
-        });
-      });
-    }
-
-    // 2. Roadside Fuel Stations (<= 260 m)
-    const stations = res.fuelStations || [];
+  const renderFuelUi = (stations, stillLoading = false) => {
     state.fuelStations = stations;
     mapManager.renderFuelStations(stations);
 
@@ -679,48 +639,105 @@ async function loadRoadAndFuelForRoute(route) {
     }
 
     if (el.fuelStationsStatus) {
-      el.fuelStationsStatus.textContent = `${stations.length} przy drodze (≤250 m)`;
+      el.fuelStationsStatus.textContent = stillLoading
+        ? `${stations.length} stacji (szukam dalej…)`
+        : `${stations.length} przy drodze (≤280 m)`;
     }
 
-    if (el.fuelStationsList) {
-      if (stations.length === 0) {
-        el.fuelStationsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Nie znaleziono stacji paliw bezpośrednio przy tej trasie (do 250 m).</div>`;
-      } else {
-        el.fuelStationsList.innerHTML = stations
-          .map((st, idx) => {
-            const subBits = [
-              st.extraName ? `<span>${escapeHtml(st.extraName)}</span>` : '',
-              st.is24h ? '<span class="fuel-tag fuel-tag-24">24/7</span>' : '',
-              `<span class="fuel-tag fuel-tag-side">${st.sideIcon} ${escapeHtml(st.sideLabel)}</span>`,
-              st.hasLpg ? '<span class="fuel-tag">LPG</span>' : ''
-            ]
-              .filter(Boolean)
-              .join('');
-            return `
-              <div class="road-event-row" data-fuel-idx="${idx}">
-                <div class="road-event-left">
-                  <span>⛽</span>
-                  <div style="min-width:0;">
-                    <div class="road-event-title">${escapeHtml(st.brand)}</div>
-                    <div class="fuel-row-sub">${subBits}</div>
-                  </div>
-                </div>
-                <span class="road-event-km">${st.distanceKm} km</span>
+    if (!el.fuelStationsList) return;
+    if (stations.length === 0 && !stillLoading) {
+      el.fuelStationsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Nie znaleziono stacji paliw bezpośrednio przy tej trasie.</div>`;
+      return;
+    }
+
+    el.fuelStationsList.innerHTML = stations
+      .map((st, idx) => {
+        const subBits = [
+          st.extraName ? `<span>${escapeHtml(st.extraName)}</span>` : '',
+          st.is24h ? '<span class="fuel-tag fuel-tag-24">24/7</span>' : '',
+          `<span class="fuel-tag fuel-tag-side">${st.sideIcon} ${escapeHtml(st.sideLabel)}</span>`,
+          st.hasLpg ? '<span class="fuel-tag">LPG</span>' : ''
+        ]
+          .filter(Boolean)
+          .join('');
+        return `
+          <div class="road-event-row" data-fuel-idx="${idx}">
+            <div class="road-event-left">
+              <span>⛽</span>
+              <div style="min-width:0;">
+                <div class="road-event-title">${escapeHtml(st.brand)}</div>
+                <div class="fuel-row-sub">${subBits}</div>
               </div>
-            `;
-          })
+            </div>
+            <span class="road-event-km">${st.distanceKm} km</span>
+          </div>
+        `;
+      })
+      .join('');
+
+    el.fuelStationsList.querySelectorAll('.road-event-row').forEach((row) => {
+      row.addEventListener('click', () => {
+        const st = stations[parseInt(row.dataset.fuelIdx, 10)];
+        if (st) {
+          setMobileTab('map');
+          setTimeout(() => mapManager.focusLatLon(st.lat, st.lon, 13), 100);
+        }
+      });
+    });
+  };
+
+  try {
+    const res = await fetchRoadAndFuelAlongRoute(route, {
+      onFuelProgress: (partialStations, moreComing) => {
+        if (seq !== roadEventsReqSeq) return;
+        renderFuelUi(partialStations, moreComing);
+      }
+    });
+    if (seq !== roadEventsReqSeq) return; // outdated route
+
+    // 1. Roadworks
+    if (!res.roadworksOk) {
+      el.roadEventsStatus.textContent = 'Serwer OSM chwilowo zajęty';
+      el.roadEventsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Publiczny serwer robót drogowych OSM chwilowo nie odpowiada. Korki i utrudnienia na żywo widać nadal na mapie Google.</div>`;
+    } else {
+      mapManager.renderRoadEvents(res.all);
+      liveDrive.setRoadEvents(res.all);
+      el.roadEventsStatus.textContent = `${res.roadworks.length} utr. (OSM)`;
+
+      if (res.all.length === 0) {
+        el.roadEventsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Brak zgłoszonych robót drogowych OSM bezpośrednio na tej trasie.</div>`;
+      } else {
+        el.roadEventsList.innerHTML = res.all
+          .map(
+            (ev, idx) => `
+              <div class="road-event-row" data-ev-idx="${idx}">
+                <div class="road-event-left">
+                  <span>${ev.icon}</span>
+                  <span class="road-event-title">${escapeHtml(ev.title)}</span>
+                </div>
+                <span class="road-event-km">${ev.distanceKm} km</span>
+              </div>
+            `
+          )
           .join('');
 
-        el.fuelStationsList.querySelectorAll('.road-event-row').forEach((row) => {
+        el.roadEventsList.querySelectorAll('.road-event-row').forEach((row) => {
           row.addEventListener('click', () => {
-            const st = stations[parseInt(row.dataset.fuelIdx, 10)];
-            if (st) {
+            const ev = res.all[parseInt(row.dataset.evIdx, 10)];
+            if (ev) {
               setMobileTab('map');
-              setTimeout(() => mapManager.focusLatLon(st.lat, st.lon, 13), 100);
+              setTimeout(() => mapManager.focusLatLon(ev.lat, ev.lon), 100);
             }
           });
         });
       }
+    }
+
+    // 2. Roadside Fuel Stations (Overpass or Nominatim fallback)
+    if (!res.fuelOk && (!res.fuelStations || res.fuelStations.length === 0)) {
+      if (el.fuelStationsStatus) el.fuelStationsStatus.textContent = 'Chwilowo niedostępne';
+    } else {
+      renderFuelUi(res.fuelStations || [], false);
     }
   } catch {
     if (seq !== roadEventsReqSeq) return;
@@ -2011,6 +2028,68 @@ async function init() {
     el.destInput.value = state.destination.label;
     renderWaypoints();
     planTrip();
+  }
+
+  // Silently check if a newer Android APK Release is available on GitHub (for native app users)
+  checkForApkReleaseUpdate();
+}
+
+const APK_SEEN_KEY = 'goodroad_seen_apk_updated_at';
+const APK_LAST_CHECK_KEY = 'goodroad_apk_last_check_ms';
+const APK_LATEST_CACHED_KEY = 'goodroad_apk_latest_ts';
+
+async function checkForApkReleaseUpdate() {
+  if (!window.GoodRoadAndroid || !el.apkUpdateBanner) return;
+  try {
+    let latestTs = localStorage.getItem(APK_LATEST_CACHED_KEY) || '';
+    const lastCheck = parseInt(localStorage.getItem(APK_LAST_CHECK_KEY) || '0', 10);
+
+    // Query GitHub Releases metadata at most once every 30 minutes
+    if (!latestTs || Date.now() - lastCheck > 30 * 60_000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch('https://api.github.com/repos/tadeuszmederski-ux/goodroad/releases/latest', {
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        const apkAsset = (data.assets || []).find((a) => String(a.name || '').endsWith('.apk'));
+        latestTs = apkAsset?.updated_at || data.published_at || '';
+        if (latestTs) {
+          localStorage.setItem(APK_LATEST_CACHED_KEY, latestTs);
+          localStorage.setItem(APK_LAST_CHECK_KEY, String(Date.now()));
+        }
+      }
+    }
+
+    if (!latestTs) return;
+    const seenTs = localStorage.getItem(APK_SEEN_KEY);
+    // On brand-new install, record current release as installed so we don't nag immediately
+    if (!seenTs) {
+      localStorage.setItem(APK_SEEN_KEY, latestTs);
+      return;
+    }
+
+    if (latestTs !== seenTs) {
+      const dt = new Date(latestTs);
+      const dateStr = Number.isNaN(dt.getTime())
+        ? ''
+        : ` (${dt.toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' })}, ${formatClock(dt.getTime())})`;
+      if (el.apkUpdateSub) {
+        el.apkUpdateSub.textContent = `Nowa wersja (.apk)${dateStr} — kliknij, aby zaktualizować bez utraty danych`;
+      }
+      el.apkUpdateBanner.classList.remove('hidden');
+
+      const markSeen = () => {
+        localStorage.setItem(APK_SEEN_KEY, latestTs);
+        el.apkUpdateBanner.classList.add('hidden');
+      };
+      el.apkUpdateDismissBtn?.addEventListener('click', markSeen, { once: true });
+      el.apkUpdateLink?.addEventListener('click', markSeen, { once: true });
+    }
+  } catch {
+    // offline or rate-limited — fail silently
   }
 }
 

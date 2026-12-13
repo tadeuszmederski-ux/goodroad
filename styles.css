@@ -346,6 +346,38 @@ html, body {
   background: var(--ok-bg);
 }
 
+.apk-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1.5px solid var(--accent);
+  color: var(--text);
+  font-size: 0.78rem;
+}
+
+.apk-update-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.apk-update-text span {
+  font-size: 0.71rem;
+  color: var(--text-soft);
+}
+
+.apk-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 /* Cards */
 .card {
   background: var(--bg-card);

@@ -1,5 +1,5 @@
 // Automatic Roadworks (Utrudnienia) & Roadside Fuel Stations (Stacje paliw) along route
-// Combined into ONE single fast OSM Overpass request so VPN / rate-limited IPs never hit 429!
+// Hybrid engine: fast Overpass corridor query + rock-solid Nominatim OSM segmented fallback (100% free, zero API key!)
 
 import { haversineMeters } from './routing.js';
 
@@ -9,7 +9,7 @@ const OVERPASS_ENDPOINTS = [
   'https://overpass.kumi.systems/api/interpreter'
 ];
 
-async function queryOverpass(query, timeoutMs = 13000) {
+async function queryOverpass(query, timeoutMs = 4500) {
   for (const endpoint of OVERPASS_ENDPOINTS) {
     try {
       const controller = new AbortController();
@@ -21,9 +21,15 @@ async function queryOverpass(query, timeoutMs = 13000) {
         signal: controller.signal
       });
       clearTimeout(timer);
-      if (res.ok) {
-        return await res.json();
+      if (!res.ok) continue;
+      const text = await res.text();
+      if (!text || !text.trimStart().startsWith('{')) continue; // skip XHTML error pages
+      const data = JSON.parse(text);
+      // Reject Overpass runtime errors / timeouts or empty broken stubs (missing osm3s timestamp)
+      if (data.remark || !Array.isArray(data.elements) || !data.osm3s?.timestamp_osm_base) {
+        continue;
       }
+      return data;
     } catch {
       // Try next Overpass mirror
     }
@@ -87,9 +93,6 @@ function closestRouteMatch(lat, lon, samples) {
   };
 }
 
-/**
- * Downsample route polyline to <= maxPoints for fast Overpass (around:radius, ...) corridor queries.
- */
 function buildCorridorPolyline(coords, maxPoints = 75) {
   if (coords.length <= maxPoints) return coords;
   const out = [];
@@ -101,11 +104,11 @@ function buildCorridorPolyline(coords, maxPoints = 75) {
   return out;
 }
 
-function normalizeFuelBrand(tags) {
-  const raw = (tags.brand || tags.operator || tags.name || '').trim();
+function normalizeFuelBrand(rawBrand, rawName = '') {
+  const raw = (rawBrand || rawName || '').trim();
   if (!raw) return 'Stacja paliw';
   if (/orlen/i.test(raw)) return 'Orlen';
-  if (/^bp\b/i.test(raw)) return 'BP';
+  if (/\bbp\b/i.test(raw)) return 'BP';
   if (/shell/i.test(raw)) return 'Shell';
   if (/circle\s*k/i.test(raw)) return 'Circle K';
   if (/moya/i.test(raw)) return 'Moya';
@@ -115,18 +118,168 @@ function normalizeFuelBrand(tags) {
   if (/avia/i.test(raw)) return 'Avia';
   if (/total/i.test(raw)) return 'TotalEnergies';
   if (/aral/i.test(raw)) return 'Aral';
+  if (/arge/i.test(raw)) return 'Arge';
   return raw.length > 24 ? `${raw.slice(0, 22)}…` : raw;
 }
 
+function buildFuelStationObj({ id, lat, lon, match, brandRaw, nameRaw, openingHours, hasLpg }) {
+  const brand = normalizeFuelBrand(brandRaw, nameRaw);
+  const cleanName = (nameRaw || '').trim();
+  const extraName =
+    cleanName &&
+    cleanName.toLowerCase() !== brand.toLowerCase() &&
+    !/^stacja\s*(paliw|benzynowa)?$/i.test(cleanName)
+      ? cleanName
+      : '';
+  const is24h = /24\/7/i.test(openingHours || '');
+  const sideLabel = match.side === 'right' ? 'Prawa str.' : match.side === 'left' ? 'Lewa str.' : 'Przy drodze';
+  const sideIcon = match.side === 'right' ? '➡️' : match.side === 'left' ? '⬅️' : '🛣️';
+  const sideShort = match.side === 'right' ? 'Prawa' : match.side === 'left' ? 'Lewa' : '';
+
+  const richness =
+    (brandRaw ? 3 : 0) +
+    (cleanName ? 2 : 0) +
+    (is24h ? 2 : 0) +
+    (openingHours ? 1 : 0) +
+    (hasLpg ? 1 : 0);
+
+  return {
+    id,
+    kind: 'fuel',
+    icon: '⛽',
+    lat,
+    lon,
+    offsetM: Math.round(match.offsetM),
+    routeDistM: Math.round(match.routeDistM),
+    distanceKm: Math.max(1, Math.round(match.routeDistM / 1000)),
+    brand,
+    extraName,
+    is24h,
+    hasLpg: Boolean(hasLpg),
+    openingHours: openingHours || '',
+    side: match.side,
+    sideLabel,
+    sideIcon,
+    sideShort,
+    richness
+  };
+}
+
+function dedupeFuelStations(rawStations) {
+  const sorted = [...rawStations].sort((a, b) => a.routeDistM - b.routeDistM || b.richness - a.richness);
+  const deduped = [];
+  for (const st of sorted) {
+    const duplicateIdx = deduped.findIndex(
+      (prev) =>
+        Math.abs(prev.routeDistM - st.routeDistM) < 260 &&
+        (prev.side === st.side || prev.brand === st.brand || haversineMeters(prev.lat, prev.lon, st.lat, st.lon) < 180)
+    );
+    if (duplicateIdx >= 0) {
+      if (st.richness > deduped[duplicateIdx].richness) {
+        deduped[duplicateIdx] = st;
+      }
+    } else {
+      deduped.push(st);
+    }
+  }
+  return deduped;
+}
+
 /**
- * Single combined Overpass request fetching BOTH roadworks (🚧) and roadside fuel stations (⛽ ≤ 260 m).
- * Avoids 429 rate-limits caused by concurrent Overpass calls (especially on shared VPN IPs).
+ * Rock-solid Nominatim segmented corridor search for roadside fuel stations (<= 280 m).
+ * Streams results via onFuelProgress so the first stations appear within ~1 second!
  */
-export async function fetchRoadAndFuelAlongRoute(route) {
+async function fetchFuelViaNominatim(samples, totalDistM, onFuelProgress) {
+  const numSegs = Math.max(1, Math.min(5, Math.ceil(totalDistM / 55_000)));
+  const segSize = Math.max(1, Math.floor(samples.length / numSegs));
+  const collected = [];
+  let anySuccess = false;
+
+  for (let s = 0; s < numSegs; s++) {
+    const startIdx = s * segSize;
+    const endIdx = s === numSegs - 1 ? samples.length : Math.min(samples.length, (s + 1) * segSize + 1);
+    const chunk = samples.slice(startIdx, endIdx);
+    if (chunk.length === 0) continue;
+
+    let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+    for (const p of chunk) {
+      if (p.lat < minLat) minLat = p.lat;
+      if (p.lat > maxLat) maxLat = p.lat;
+      if (p.lon < minLon) minLon = p.lon;
+      if (p.lon > maxLon) maxLon = p.lon;
+    }
+
+    const vb = `${(minLon - 0.02).toFixed(4)},${(maxLat + 0.015).toFixed(4)},${(maxLon + 0.02).toFixed(4)},${(minLat - 0.015).toFixed(4)}`;
+    const url =
+      `https://nominatim.openstreetmap.org/search?format=jsonv2&q=fuel&viewbox=${vb}&bounded=1&limit=40&extratags=1&accept-language=pl`;
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+
+      if (res.ok) {
+        anySuccess = true;
+        const items = await res.json();
+        if (Array.isArray(items)) {
+          for (const it of items) {
+            const lat = parseFloat(it.lat);
+            const lon = parseFloat(it.lon);
+            if (Number.isNaN(lat) || Number.isNaN(lon)) continue;
+            const match = closestRouteMatch(lat, lon, samples);
+            if (match.offsetM > 280) continue;
+
+            const et = it.extratags || {};
+            const fallbackName = (it.name || (it.display_name || '').split(',')[0] || '').trim();
+            collected.push(
+              buildFuelStationObj({
+                id: `nom-fuel-${it.osm_type || 'n'}-${it.osm_id || `${lat}-${lon}`}`,
+                lat,
+                lon,
+                match,
+                brandRaw: et.brand || et.operator || '',
+                nameRaw: fallbackName,
+                openingHours: et.opening_hours || '',
+                hasLpg: et['fuel:lpg'] === 'yes'
+              })
+            );
+          }
+
+          if (onFuelProgress) {
+            onFuelProgress(dedupeFuelStations(collected), s + 1 < numSegs);
+          }
+        }
+      }
+    } catch {
+      // continue to next segment
+    }
+
+    // Polite pacing between Nominatim segments (respects 1 req/s OSM policy)
+    if (s < numSegs - 1) {
+      await new Promise((r) => setTimeout(r, 750));
+    }
+  }
+
+  return {
+    fuelStations: dedupeFuelStations(collected),
+    ok: anySuccess
+  };
+}
+
+/**
+ * Fetch BOTH roadworks (🚧) and roadside fuel stations (⛽ ≤ 260–280 m).
+ * Tries Overpass first (fast 4.5s timeout); if Overpass is down or overloaded, seamlessly
+ * falls back to Nominatim segmented corridor search so fuel stations ALWAYS load!
+ */
+export async function fetchRoadAndFuelAlongRoute(route, { onFuelProgress } = {}) {
   const coords = route?.coordinates;
   if (!coords || coords.length < 2) {
-    return { roadworks: [], all: [], fuelStations: [], ok: true };
+    return { roadworks: [], all: [], fuelStations: [], roadworksOk: true, fuelOk: true };
   }
+
+  const samples = buildRouteSamples(coords, 180);
+  const totalDistM = route.totalDistanceM || samples[samples.length - 1]?.distM || 0;
 
   let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
   for (const [lat, lon] of coords) {
@@ -138,12 +291,11 @@ export async function fetchRoadAndFuelAlongRoute(route) {
   const pad = 0.03;
   const bbox = `${(minLat - pad).toFixed(4)},${(minLon - pad).toFixed(4)},${(maxLat + pad).toFixed(4)},${(maxLon + pad).toFixed(4)}`;
 
-  const corridorPts = buildCorridorPolyline(coords, 75);
+  const corridorPts = buildCorridorPolyline(coords, 70);
   const polyArg = corridorPts.map(([lat, lon]) => `${lat.toFixed(4)},${lon.toFixed(4)}`).join(',');
 
-  // Wide 650 m buffer catches highway curves on the simplified polyline; strictly filtered to <= 260 m locally!
   const query = `
-[out:json][timeout:14];
+[out:json][timeout:10];
 (
   way["highway"="construction"]["construction"~"motorway|trunk|primary|secondary"](${bbox});
   node["highway"="roadworks"](${bbox});
@@ -152,116 +304,92 @@ export async function fetchRoadAndFuelAlongRoute(route) {
 out center tags;
   `.trim();
 
-  const data = await queryOverpass(query, 14000);
-  if (!data || !Array.isArray(data.elements)) {
-    return { roadworks: [], all: [], fuelStations: [], ok: false };
-  }
+  const data = await queryOverpass(query, 4500);
+  if (data) {
+    const roadworks = [];
+    const rawStations = [];
 
-  const samples = buildRouteSamples(coords, 180);
-  const roadworks = [];
-  const rawStations = [];
+    for (const el of data.elements) {
+      const lat = el.lat ?? el.center?.lat;
+      const lon = el.lon ?? el.center?.lon;
+      if (typeof lat !== 'number' || typeof lon !== 'number') continue;
 
-  for (const el of data.elements) {
-    const lat = el.lat ?? el.center?.lat;
-    const lon = el.lon ?? el.center?.lon;
-    if (typeof lat !== 'number' || typeof lon !== 'number') continue;
+      const tags = el.tags || {};
+      const match = closestRouteMatch(lat, lon, samples);
 
-    const tags = el.tags || {};
-    const match = closestRouteMatch(lat, lon, samples);
-
-    if (tags.amenity === 'fuel') {
-      if (match.offsetM > 260) continue;
-
-      const brand = normalizeFuelBrand(tags);
-      const rawName = (tags.name || '').trim();
-      const extraName = rawName && rawName.toLowerCase() !== brand.toLowerCase() ? rawName : '';
-      const is24h = /24\/7/i.test(tags.opening_hours || '');
-      const hasLpg = tags['fuel:lpg'] === 'yes';
-      const sideLabel = match.side === 'right' ? 'Prawa str.' : match.side === 'left' ? 'Lewa str.' : 'Przy drodze';
-      const sideIcon = match.side === 'right' ? '➡️' : match.side === 'left' ? '⬅️' : '🛣️';
-      const sideShort = match.side === 'right' ? 'Prawa' : match.side === 'left' ? 'Lewa' : '';
-
-      const richness =
-        (tags.brand ? 3 : 0) +
-        (tags.name ? 2 : 0) +
-        (is24h ? 2 : 0) +
-        (tags.opening_hours ? 1 : 0) +
-        (hasLpg ? 1 : 0);
-
-      rawStations.push({
-        id: `fuel-${el.type}-${el.id}`,
-        kind: 'fuel',
-        icon: '⛽',
-        lat,
-        lon,
-        offsetM: Math.round(match.offsetM),
-        routeDistM: Math.round(match.routeDistM),
-        distanceKm: Math.max(1, Math.round(match.routeDistM / 1000)),
-        brand,
-        extraName,
-        is24h,
-        hasLpg,
-        openingHours: tags.opening_hours || '',
-        side: match.side,
-        sideLabel,
-        sideIcon,
-        sideShort,
-        richness
-      });
-    } else {
-      if (match.offsetM > 350) continue;
-      const name = tags.name || tags.ref || tags.description || null;
-      roadworks.push({
-        id: `work-${el.type}-${el.id}`,
-        kind: 'roadwork',
-        icon: '🚧',
-        lat,
-        lon,
-        routeDistM: Math.round(match.routeDistM),
-        distanceKm: Math.round(match.routeDistM / 1000),
-        title: `Roboty / utrudnienia${tags.ref ? ` (${tags.ref})` : ''}`,
-        detail: name || 'Odcinek w budowie lub remoncie (dane OSM)'
-      });
-    }
-  }
-
-  // Deduplicate roadworks
-  roadworks.sort((a, b) => a.routeDistM - b.routeDistM);
-  const dedupedWorks = [];
-  for (const item of roadworks) {
-    const prev = dedupedWorks[dedupedWorks.length - 1];
-    if (!prev || item.routeDistM - prev.routeDistM >= 1800) {
-      dedupedWorks.push(item);
-    }
-  }
-
-  // Deduplicate OSM node+way pairs at the same fuel station
-  rawStations.sort((a, b) => a.routeDistM - b.routeDistM || b.richness - a.richness);
-  const dedupedFuel = [];
-  for (const st of rawStations) {
-    const duplicateIdx = dedupedFuel.findIndex(
-      (prev) =>
-        Math.abs(prev.routeDistM - st.routeDistM) < 260 &&
-        (prev.side === st.side || prev.brand === st.brand || haversineMeters(prev.lat, prev.lon, st.lat, st.lon) < 180)
-    );
-    if (duplicateIdx >= 0) {
-      if (st.richness > dedupedFuel[duplicateIdx].richness) {
-        dedupedFuel[duplicateIdx] = st;
+      if (tags.amenity === 'fuel') {
+        if (match.offsetM > 260) continue;
+        rawStations.push(
+          buildFuelStationObj({
+            id: `fuel-${el.type}-${el.id}`,
+            lat,
+            lon,
+            match,
+            brandRaw: tags.brand || tags.operator || '',
+            nameRaw: tags.name || '',
+            openingHours: tags.opening_hours || '',
+            hasLpg: tags['fuel:lpg'] === 'yes'
+          })
+        );
+      } else {
+        if (match.offsetM > 350) continue;
+        const name = tags.name || tags.ref || tags.description || null;
+        roadworks.push({
+          id: `work-${el.type}-${el.id}`,
+          kind: 'roadwork',
+          icon: '🚧',
+          lat,
+          lon,
+          routeDistM: Math.round(match.routeDistM),
+          distanceKm: Math.round(match.routeDistM / 1000),
+          title: `Roboty / utrudnienia${tags.ref ? ` (${tags.ref})` : ''}`,
+          detail: name || 'Odcinek w budowie lub remoncie (dane OSM)'
+        });
       }
-    } else {
-      dedupedFuel.push(st);
     }
+
+    roadworks.sort((a, b) => a.routeDistM - b.routeDistM);
+    const dedupedWorks = [];
+    for (const item of roadworks) {
+      const prev = dedupedWorks[dedupedWorks.length - 1];
+      if (!prev || item.routeDistM - prev.routeDistM >= 1800) {
+        dedupedWorks.push(item);
+      }
+    }
+
+    const dedupedFuel = dedupeFuelStations(rawStations);
+    if (dedupedFuel.length > 0) {
+      return {
+        roadworks: dedupedWorks,
+        all: dedupedWorks,
+        fuelStations: dedupedFuel,
+        roadworksOk: true,
+        fuelOk: true
+      };
+    }
+
+    // Overpass responded for roadworks but returned 0 fuel stations -> supplement fuel via Nominatim!
+    const nom = await fetchFuelViaNominatim(samples, totalDistM, onFuelProgress);
+    return {
+      roadworks: dedupedWorks,
+      all: dedupedWorks,
+      fuelStations: nom.fuelStations,
+      roadworksOk: true,
+      fuelOk: nom.ok
+    };
   }
 
+  // Overpass servers are down/overloaded -> seamlessly load fuel stations via Nominatim!
+  const nom = await fetchFuelViaNominatim(samples, totalDistM, onFuelProgress);
   return {
-    roadworks: dedupedWorks,
-    all: dedupedWorks,
-    fuelStations: dedupedFuel,
-    ok: true
+    roadworks: [],
+    all: [],
+    fuelStations: nom.fuelStations,
+    roadworksOk: false,
+    fuelOk: nom.ok
   };
 }
 
-// Legacy exports kept for backwards compatibility
 export async function fetchRoadEventsAlongRoute(route) {
   const res = await fetchRoadAndFuelAlongRoute(route);
   return { roadworks: res.roadworks, all: res.all };
