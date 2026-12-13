@@ -254,11 +254,14 @@ export class GoogleMapRenderer {
           .filter(Boolean)
           .join(' ');
         this.infoWindow.setContent(`
-          <div style="color:#0f172a;font-family:Inter,sans-serif;font-size:13px;min-width:175px;">
+          <div style="color:#0f172a;font-family:Inter,sans-serif;font-size:13px;min-width:185px;">
             <div style="font-weight:800;">⛽ ${esc(st.brand)}</div>
             ${st.extraName ? `<div style="color:#334155;font-size:12px;margin-top:1px;">${esc(st.extraName)}</div>` : ''}
             <div style="color:#475569;font-size:12px;margin-top:3px;">${st.distanceKm} km trasy • ~${st.offsetM} m od drogi</div>
             <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px;">${tags}</div>
+            <button type="button" data-add-fuel-id="${esc(st.id)}" style="margin-top:8px;width:100%;padding:6px 10px;border:none;border-radius:8px;background:#0284c7;color:#ffffff;font-weight:700;font-size:12px;cursor:pointer;">
+              ➕ Dodaj stację do trasy
+            </button>
           </div>
         `);
         this.infoWindow.setPosition({ lat: st.lat, lng: st.lon });

@@ -207,7 +207,7 @@ export class OsmMapRenderer {
         .join(' • ');
       L.marker([st.lat, st.lon], { icon, zIndexOffset: 205 })
         .bindPopup(
-          `<div style="min-width:165px;"><strong>⛽ ${esc(st.brand)}</strong>${st.extraName ? `<div style="font-size:0.76rem;color:#cbd5e1;">${esc(st.extraName)}</div>` : ''}<div style="color:#94a3b8;font-size:0.75rem;margin-top:2px;">${st.distanceKm} km trasy (~${st.offsetM} m od drogi)</div><div style="margin-top:4px;font-size:0.75rem;">${badges}</div></div>`,
+          `<div style="min-width:175px;"><strong>⛽ ${esc(st.brand)}</strong>${st.extraName ? `<div style="font-size:0.76rem;color:#cbd5e1;">${esc(st.extraName)}</div>` : ''}<div style="color:#94a3b8;font-size:0.75rem;margin-top:2px;">${st.distanceKm} km trasy (~${st.offsetM} m od drogi)</div><div style="margin-top:4px;font-size:0.75rem;">${badges}</div><button type="button" data-add-fuel-id="${esc(st.id)}" style="margin-top:8px;width:100%;padding:6px 10px;border:none;border-radius:8px;background:#0284c7;color:#ffffff;font-weight:700;font-size:12px;cursor:pointer;">➕ Dodaj stację do trasy</button></div>`,
           { offset: [0, -10] }
         )
         .addTo(this.fuelGroup);

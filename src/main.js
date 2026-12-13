@@ -20,7 +20,7 @@ import {
   windDirLabel
 } from './config.js';
 import { enrichCheckpointNames, geocodeSingle, reverseGeocode, searchPlaces } from './geocoding.js';
-import { buildNavigationLinks, calculateRoute, resetGoogleRoutesCache, sampleRouteCheckpoints } from './routing.js';
+import { buildNavigationLinks, calculateRoute, haversineMeters, resetGoogleRoutesCache, sampleRouteCheckpoints } from './routing.js';
 import { fetchRoadAndFuelAlongRoute } from './roadEvents.js';
 import { computeDepartureOptions, evaluateRouteAtDeparture, fetchBatchWeather } from './weather.js';
 import { MapManager } from './maps/mapManager.js';
@@ -479,6 +479,11 @@ function renderWaypoints() {
           <span>Planowany postój (przesuwa prognozę dalej):</span>
           <input type="number" class="wp-stop-min" min="0" max="480" step="5" value="${wp.stopMinutes}" />
           <span>min</span>
+          ${
+            wp.lat != null && wp.lon != null
+              ? `<a class="fuel-add-btn" href="https://waze.com/ul?ll=${wp.lat.toFixed(5)},${wp.lon.toFixed(5)}&navigate=yes" target="_blank" rel="noopener noreferrer" title="Nawiguj w Waze bezpośrednio do tego przystanku" style="text-decoration:none;margin-left:auto;">🚙 Waze tu</a>`
+              : ''
+          }
         </div>
       </div>
     `
@@ -612,6 +617,47 @@ async function planTrip() {
 
 let roadEventsReqSeq = 0;
 
+function isStationAlreadyInWaypoints(st) {
+  return state.waypoints.some(
+    (wp) => wp.lat != null && wp.lon != null && haversineMeters(wp.lat, wp.lon, st.lat, st.lon) < 260
+  );
+}
+
+function addFuelStationToRoute(st) {
+  if (!st) return;
+  if (isStationAlreadyInWaypoints(st)) {
+    showBanner(`Stacja ⛽ ${st.brand} jest już dodana do Twojej trasy.`, 'info');
+    return;
+  }
+  if (state.waypoints.length >= 4) {
+    showBanner('Możesz dodać maksymalnie 4 przystanki pośrednie.', 'info');
+    return;
+  }
+
+  const label = `⛽ ${st.brand}${st.extraName ? ` (${st.extraName})` : ''}`;
+  state.waypoints.push({
+    id: waypointSeq++,
+    label,
+    lat: st.lat,
+    lon: st.lon,
+    stopMinutes: 15
+  });
+
+  // Keep intermediate stops ordered along the trip from origin so the route never zigzags backward
+  if (state.origin && state.waypoints.length > 1) {
+    state.waypoints.sort((a, b) => {
+      const da = a.lat != null ? haversineMeters(state.origin.lat, state.origin.lon, a.lat, a.lon) : Infinity;
+      const db = b.lat != null ? haversineMeters(state.origin.lat, state.origin.lon, b.lat, b.lon) : Infinity;
+      return da - db;
+    });
+  }
+
+  renderWaypoints();
+  showMapToast(`⛽ Dodano do trasy: ${st.brand} (+15 min)`);
+  showBanner(`Dodano stację ${label} jako przystanek (+15 min postoju). Przeliczam trasę…`, 'info');
+  planTrip();
+}
+
 async function loadRoadAndFuelForRoute(route) {
   const seq = ++roadEventsReqSeq;
   state.fuelStations = [];
@@ -660,6 +706,7 @@ async function loadRoadAndFuelForRoute(route) {
         ]
           .filter(Boolean)
           .join('');
+        const already = isStationAlreadyInWaypoints(st);
         return `
           <div class="road-event-row" data-fuel-idx="${idx}">
             <div class="road-event-left">
@@ -669,14 +716,20 @@ async function loadRoadAndFuelForRoute(route) {
                 <div class="fuel-row-sub">${subBits}</div>
               </div>
             </div>
-            <span class="road-event-km">${st.distanceKm} km</span>
+            <div class="fuel-row-right">
+              <span class="road-event-km">${st.distanceKm} km</span>
+              <button type="button" class="fuel-add-btn ${already ? 'added' : ''}" data-add-fuel-id="${escapeHtml(st.id)}" title="Dodaj stację jako przystanek na trasie (+15 min)">
+                ${already ? '✓ Na trasie' : '+ Do trasy'}
+              </button>
+            </div>
           </div>
         `;
       })
       .join('');
 
     el.fuelStationsList.querySelectorAll('.road-event-row').forEach((row) => {
-      row.addEventListener('click', () => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('[data-add-fuel-id]')) return;
         const st = stations[parseInt(row.dataset.fuelIdx, 10)];
         if (st) {
           setMobileTab('map');
@@ -1323,6 +1376,18 @@ function bindEvents() {
     }
     state.waypoints.push({ id: waypointSeq++, label: '', lat: null, lon: null, stopMinutes: 20 });
     renderWaypoints();
+  });
+
+  // Delegated handler for "+ Do trasy" / "➕ Dodaj stację do trasy" (both sidebar list & Google/OSM map popups!)
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest?.('[data-add-fuel-id]');
+    if (!btn) return;
+    e.stopPropagation();
+    const id = btn.dataset.addFuelId;
+    const st = (state.fuelStations || []).find((s) => s.id === id);
+    if (st) {
+      addFuelStationToRoute(st);
+    }
   });
 
   // Tactile Departure Picker: Day pills (+0, +1, +2) and expandable Extra Days (+3..+6)
