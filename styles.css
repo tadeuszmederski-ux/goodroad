@@ -296,12 +296,54 @@ html, body {
 .sidebar-scroll {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 12px;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
+}
+
+.pull-refresh-bar {
+  height: 0;
+  opacity: 0;
+  overflow: hidden;
+  margin-bottom: -12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-soft);
+  background: var(--bg-card);
+  border: 1px solid transparent;
+  transition: height 0.2s ease, opacity 0.2s ease, margin-bottom 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.pull-refresh-bar.pulling {
+  transition: none;
+  margin-bottom: 0;
+  border-color: var(--border);
+}
+
+.pull-refresh-bar.ready {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  margin-bottom: 0;
+}
+
+.pull-refresh-bar.refreshing {
+  height: 38px;
+  opacity: 1;
+  margin-bottom: 0;
+  color: var(--ok);
+  border-color: var(--ok);
+  background: var(--ok-bg);
 }
 
 /* Cards */

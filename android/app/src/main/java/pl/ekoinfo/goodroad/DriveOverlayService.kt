@@ -66,6 +66,17 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        @Volatile
+        private var isAppInForeground: Boolean = false
+
+        @Volatile
+        private var activeInstance: DriveOverlayService? = null
+
+        fun setAppInForeground(inForeground: Boolean) {
+            isAppInForeground = inForeground
+            activeInstance?.applyOverlayVisibility()
+        }
     }
 
     private data class RouteCheckpoint(
@@ -112,6 +123,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        activeInstance = this
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -168,6 +180,9 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
 
     override fun onDestroy() {
         isRunning = false
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         delayedBriefingRunnable?.let { mainHandler.removeCallbacks(it) }
         delayedBriefingRunnable = null
         stopLocationUpdates()
@@ -481,6 +496,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         }
 
         try {
+            container.visibility = if (isAppInForeground) View.GONE else View.VISIBLE
             wm.addView(container, params)
             overlayView = container
             overlayParams = params
@@ -502,12 +518,18 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         }
     }
 
+    private fun applyOverlayVisibility() {
+        mainHandler.post {
+            overlayView?.visibility = if (isAppInForeground) View.GONE else View.VISIBLE
+        }
+    }
+
     private fun updateOverlayUi(title: String, subtitle: String, severity: Int) {
         mainHandler.post {
             pillTitleView?.text = title
             pillSubView?.text = subtitle
             pillBackground?.setStroke(dp(2), severityBorderColor(severity))
-            overlayView?.visibility = View.VISIBLE
+            overlayView?.visibility = if (isAppInForeground) View.GONE else View.VISIBLE
         }
     }
 

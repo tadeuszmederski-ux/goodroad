@@ -143,6 +143,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Hide the floating pill while GoodRoad itself is on screen
+        DriveOverlayService.setAppInForeground(true)
         // Notify web UI if user just returned from granting "Display over other apps" permission
         if (::webView.isInitialized) {
             webView.evaluateJavascript(
@@ -150,6 +152,12 @@ class MainActivity : AppCompatActivity() {
                 null
             )
         }
+    }
+
+    override fun onPause() {
+        // Show the floating pill again as soon as user switches to Google Maps / Waze / another app
+        DriveOverlayService.setAppInForeground(false)
+        super.onPause()
     }
 
     override fun onDestroy() {

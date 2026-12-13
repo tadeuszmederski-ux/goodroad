@@ -73,6 +73,9 @@ const el = {
   settingsBtn: document.getElementById('settingsBtn'),
 
   sidebar: document.getElementById('sidebar'),
+  sidebarScroll: document.getElementById('sidebarScroll'),
+  pullRefreshBar: document.getElementById('pullRefreshBar'),
+  pullRefreshText: document.getElementById('pullRefreshText'),
   mobileSheetHandle: document.getElementById('mobileSheetHandle'),
 
   originInput: document.getElementById('originInput'),
@@ -169,6 +172,7 @@ const el = {
   homeAddressDropdown: document.getElementById('homeAddressDropdown'),
   googleApiKeyInput: document.getElementById('googleApiKeyInput'),
   toggleKeyVisibilityBtn: document.getElementById('toggleKeyVisibilityBtn'),
+  copyKeyBtn: document.getElementById('copyKeyBtn'),
   settingShowTraffic: document.getElementById('settingShowTraffic'),
   settingAutoVoice: document.getElementById('settingAutoVoice'),
   clearKeyBtn: document.getElementById('clearKeyBtn'),
@@ -1681,6 +1685,131 @@ function bindEvents() {
   el.toggleKeyVisibilityBtn.addEventListener('click', () => {
     el.googleApiKeyInput.type = el.googleApiKeyInput.type === 'password' ? 'text' : 'password';
   });
+  el.copyKeyBtn?.addEventListener('click', async () => {
+    const val = el.googleApiKeyInput.value.trim();
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+    } catch {
+      const prevType = el.googleApiKeyInput.type;
+      el.googleApiKeyInput.type = 'text';
+      el.googleApiKeyInput.select();
+      try {
+        document.execCommand('copy');
+      } catch {
+        // ignore
+      }
+      el.googleApiKeyInput.type = prevType;
+    }
+    el.copyKeyBtn.textContent = '✓';
+    setTimeout(() => {
+      el.copyKeyBtn.textContent = '📋';
+    }, 1500);
+  });
+
+  // Pull-to-refresh on Start / Route screen: pulls down to snap departure time to "Teraz" & refresh weather/traffic
+  if (el.sidebarScroll && el.pullRefreshBar && el.pullRefreshText) {
+    const THRESHOLD = 54;
+    let startY = 0;
+    let startX = 0;
+    let pulling = false;
+    let currentPull = 0;
+    let refreshBusy = false;
+
+    const resetBar = () => {
+      el.pullRefreshBar.classList.remove('pulling', 'ready', 'refreshing');
+      el.pullRefreshBar.style.height = '';
+      el.pullRefreshBar.style.opacity = '';
+      currentPull = 0;
+      pulling = false;
+    };
+
+    el.sidebarScroll.addEventListener(
+      'touchstart',
+      (e) => {
+        if (refreshBusy || e.touches.length !== 1) return;
+        const target = e.target;
+        if (target && target.closest && target.closest('input[type="range"], select')) return;
+        if (el.sidebarScroll.scrollTop <= 0) {
+          startY = e.touches[0].clientY;
+          startX = e.touches[0].clientX;
+          pulling = true;
+          currentPull = 0;
+        }
+      },
+      { passive: true }
+    );
+
+    el.sidebarScroll.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!pulling || refreshBusy || e.touches.length !== 1) return;
+        const dy = e.touches[0].clientY - startY;
+        const dx = e.touches[0].clientX - startX;
+        if (dy <= 0 || el.sidebarScroll.scrollTop > 0) {
+          if (currentPull > 0) resetBar();
+          return;
+        }
+        if (currentPull === 0 && Math.abs(dx) > dy) {
+          pulling = false;
+          return;
+        }
+        currentPull = Math.min(92, dy * 0.55);
+        if (currentPull > 6) {
+          e.preventDefault();
+          el.pullRefreshBar.classList.add('pulling');
+          const visualH = Math.min(44, Math.round(currentPull * 0.72));
+          el.pullRefreshBar.style.height = `${visualH}px`;
+          el.pullRefreshBar.style.opacity = String(Math.min(1, currentPull / THRESHOLD));
+          const isReady = currentPull >= THRESHOLD;
+          el.pullRefreshBar.classList.toggle('ready', isReady);
+          el.pullRefreshText.textContent = isReady
+            ? '↻ Puść, aby odświeżyć godzinę (Teraz)'
+            : '↓ Pociągnij, aby odświeżyć godzinę';
+        }
+      },
+      { passive: false }
+    );
+
+    const finishPull = async () => {
+      if (!pulling) return;
+      const triggered = currentPull >= THRESHOLD;
+      pulling = false;
+      if (!triggered) {
+        resetBar();
+        return;
+      }
+
+      refreshBusy = true;
+      const now = new Date();
+      setDepartureDate(now, false);
+      document.querySelectorAll('.chip-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.quick === 'now');
+      });
+
+      el.pullRefreshBar.classList.remove('pulling', 'ready');
+      el.pullRefreshBar.style.height = '';
+      el.pullRefreshBar.style.opacity = '';
+      el.pullRefreshBar.classList.add('refreshing');
+      el.pullRefreshText.textContent = `✓ Zaktualizowano: Dziś, ${formatClock(now.getTime())}`;
+
+      if (state.origin && state.destination) {
+        try {
+          await planTrip();
+        } catch {
+          // planTrip handles its own error banner
+        }
+      }
+
+      setTimeout(() => {
+        resetBar();
+        refreshBusy = false;
+      }, 950);
+    };
+
+    el.sidebarScroll.addEventListener('touchend', finishPull, { passive: true });
+    el.sidebarScroll.addEventListener('touchcancel', resetBar, { passive: true });
+  }
   el.clearKeyBtn.addEventListener('click', () => {
     el.googleApiKeyInput.value = '';
     const osmRadio = document.querySelector('input[name="mapProvider"][value="osm"]');
