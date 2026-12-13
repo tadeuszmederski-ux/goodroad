@@ -43,7 +43,7 @@ class GoodroadHandler(http.server.SimpleHTTPRequestHandler):
                 "lanUrl": f"http://{lan_ip}:{PORT}" if lan_ip else None,
                 "lanIp": lan_ip,
                 "port": PORT,
-                "version": "1.1"
+                "version": "1.2"
             }
             body = json.dumps(payload).encode("utf-8")
             self.send_response(200)

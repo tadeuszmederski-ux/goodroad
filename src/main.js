@@ -1102,10 +1102,20 @@ function bindEvents() {
     });
   });
 
-  // Voice Briefing
+  // Voice Briefing (manual button + automatic when launching Google Maps navigation!)
   el.speakBriefingBtn.addEventListener('click', () => {
     if (state.route && state.evaluation) {
-      speakRouteBriefing(state.route, state.evaluation.summary);
+      speakRouteBriefing(state.route, state.evaluation.summary, state.evaluation.points, {
+        launchingGoogleMaps: false
+      });
+    }
+  });
+
+  el.openGoogleMapsLink.addEventListener('click', () => {
+    if (state.route && state.evaluation) {
+      speakRouteBriefing(state.route, state.evaluation.summary, state.evaluation.points, {
+        launchingGoogleMaps: true
+      });
     }
   });
 

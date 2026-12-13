@@ -29,10 +29,21 @@ export function speakPolish(text) {
   }
 }
 
-export function speakRouteBriefing(route, summary) {
+function cleanPlaceForSpeech(placeName) {
+  if (!placeName) return '';
+  return String(placeName).replace(/^Ok\.\s*/i, 'okolicach ');
+}
+
+export function speakRouteBriefing(route, summary, points = [], { launchingGoogleMaps = false } = {}) {
   const distKm = Math.round(route.totalDistanceM / 1000);
-  const durText = formatDuration(route.totalDurationS).replace(' h ', ' godzin ').replace(' h', ' godzin').replace(' min', ' minut');
-  let msg = `Podsumowanie trasy GoodRoad. Dystans ${distKm} kilometrów, szacowany czas przejazdu ${durText}. `;
+  const durText = formatDuration(route.totalDurationS)
+    .replace(' h ', ' godzin ')
+    .replace(' h', ' godzin')
+    .replace(' min', ' minut');
+
+  let msg = launchingGoogleMaps
+    ? `Uruchamiam nawigację Google Maps. Trasa ${distKm} kilometrów, czas przejazdu ${durText}. `
+    : `Podsumowanie trasy GoodRoad. Dystans ${distKm} kilometrów, szacowany czas przejazdu ${durText}. `;
 
   if (route.trafficDelayS >= 180) {
     msg += `W tym opóźnienie w korkach około ${Math.round(route.trafficDelayS / 60)} minut. `;
@@ -40,14 +51,35 @@ export function speakRouteBriefing(route, summary) {
 
   msg += `Ocena warunków pogodowych: ${summary.score} na 100. `;
 
-  if (summary.warnings.length === 0) {
-    msg += 'Na całej trasie przewidywane są dobre warunki do jazdy, bez istotnych ostrzeżeń.';
+  // Find the NEAREST hazard chronologically along the route (sorted by pointIndex / distance)
+  const sortedByDistance = [...(summary.warnings || [])].sort(
+    (a, b) => a.pointIndex - b.pointIndex || b.severity - a.severity
+  );
+
+  if (sortedByDistance.length === 0) {
+    msg += 'Na całej trasie dobra pogoda bez ostrzeżeń. ';
   } else {
-    const top = summary.warnings.slice(0, 2);
-    msg += `Uwaga na utrudnienia pogodowe: `;
-    for (const w of top) {
-      msg += `${w.title}, w okolicach ${w.placeName}, około godziny ${formatClock(w.etaMs)}. `;
+    const nearest = sortedByDistance[0];
+    const where = cleanPlaceForSpeech(nearest.placeName);
+    const distPart =
+      nearest.distanceKm <= 5
+        ? 'Już na początku trasy'
+        : `Najbliższe zagrożenie za ${nearest.distanceKm} kilometrów`;
+    const placePart = where && !where.includes('km trasy') ? `, w ${where}` : '';
+
+    msg += `${distPart}${placePart}, około godziny ${formatClock(nearest.etaMs)}: ${nearest.title}. `;
+
+    // If there is a more severe hazard further ahead, mention it briefly too
+    const worst = summary.warnings[0];
+    if (worst && worst.pointIndex !== nearest.pointIndex && worst.severity > nearest.severity) {
+      const worstWhere = cleanPlaceForSpeech(worst.placeName);
+      const worstPlacePart = worstWhere && !worstWhere.includes('km trasy') ? `, w ${worstWhere}` : '';
+      msg += `Dalej na trasie, za ${worst.distanceKm} kilometrów${worstPlacePart}: ${worst.title}. `;
     }
+  }
+
+  if (launchingGoogleMaps) {
+    msg += 'Szerokiej drogi!';
   }
 
   return speakPolish(msg);
