@@ -8,6 +8,9 @@ on:
       - 'android/**'
       - '.github/workflows/build-apk.yml'
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -33,17 +36,48 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
+      - name: Prepare permanent signing keystore (from GitHub Secrets)
+        env:
+          KEYSTORE_B64: ${{ secrets.GOODROAD_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.GOODROAD_KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+            echo "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/goodroad-release.p12"
+            keytool -list -keystore "$RUNNER_TEMP/goodroad-release.p12" -storetype PKCS12 -storepass "$KEYSTORE_PASS" >/dev/null
+            echo "GOODROAD_KEYSTORE_FILE=$RUNNER_TEMP/goodroad-release.p12" >> "$GITHUB_ENV"
+            echo "Permanent release keystore ready."
+          else
+            echo "Notice: GOODROAD_KEYSTORE_B64 / GOODROAD_KEYSTORE_PASS secrets not set — using temporary debug signing."
+          fi
+
       - name: Build GoodRoad APK
+        env:
+          GOODROAD_KEYSTORE_PASS: ${{ secrets.GOODROAD_KEYSTORE_PASS }}
         run: gradle -p android assembleRelease --no-daemon
 
       - name: Prepare APK filename
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk GoodRoad-by-eko-info-v1.2.apk
-          ls -lh GoodRoad-by-eko-info-v1.2.apk
+          cp android/app/build/outputs/apk/release/app-release.apk GoodRoad-by-eko-info.apk
+          ls -lh GoodRoad-by-eko-info.apk
 
-      - name: Upload GoodRoad APK Artifact
+      - name: Publish direct APK download to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest GoodRoad-by-eko-info.apk --clobber
+            gh release edit latest \
+              --title "GoodRoad by eko-info (Android)" \
+              --notes "Automatyczne wydanie #${GITHUB_RUN_NUMBER}. Kliknij poniżej GoodRoad-by-eko-info.apk, aby pobrać i zaktualizować aplikację na Androidzie (bez utraty klucza Google Maps i ustawień)."
+          else
+            gh release create latest GoodRoad-by-eko-info.apk \
+              --title "GoodRoad by eko-info (Android)" \
+              --notes "Automatyczne wydanie #${GITHUB_RUN_NUMBER}. Kliknij poniżej GoodRoad-by-eko-info.apk, aby pobrać i zainstalować aplikację na Androidzie."
+          fi
+
+      - name: Upload GoodRoad APK Artifact (backup)
         uses: actions/upload-artifact@v4
         with:
-          name: GoodRoad-by-eko-info-v1.2-APK
-          path: GoodRoad-by-eko-info-v1.2.apk
+          name: GoodRoad-by-eko-info-APK
+          path: GoodRoad-by-eko-info.apk
           retention-days: 90
