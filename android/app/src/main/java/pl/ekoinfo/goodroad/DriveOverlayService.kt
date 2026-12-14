@@ -140,13 +140,14 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bgExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var delayedBriefingRunnable: Runnable? = null
+    private var pendingSpeakRunnable: Runnable? = null
+    private var abandonFocusRunnable: Runnable? = null
 
     private var windowManager: WindowManager? = null
     private var overlayView: LinearLayout? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var pillBackground: GradientDrawable? = null
     private var pillTitleView: TextView? = null
-    private var pillSubView: TextView? = null
     private var pillFuelView: TextView? = null
 
     private var tts: TextToSpeech? = null
@@ -180,6 +181,14 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     private var baselineTempC: Int? = null
     private var baselineSeverity: Int? = null
     private var baselinePrecipMm: Double? = null
+
+    // Adaptive voice cadence state (matches map cloud-pill dynamics!)
+    private var lastVoiceTempC: Int? = null
+    private var lastVoiceIcon: String? = null
+    private var lastVoiceSeverity: Int? = null
+    private var lastVoicePrecipMm: Double? = null
+    private var lastVoiceRouteDistM: Int = -100_000
+    private var lastVoiceAtMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -246,6 +255,10 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         }
         delayedBriefingRunnable?.let { mainHandler.removeCallbacks(it) }
         delayedBriefingRunnable = null
+        pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingSpeakRunnable = null
+        abandonFocusRunnable?.let { mainHandler.removeCallbacks(it) }
+        abandonFocusRunnable = null
         bgExecutor.shutdownNow()
         stopLocationUpdates()
         removeOverlay()
@@ -428,6 +441,12 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             roadworks = parsedWorks
             lastWeatherRefreshMs = System.currentTimeMillis()
             announcedKeys.clear()
+            lastVoiceTempC = null
+            lastVoiceIcon = null
+            lastVoiceSeverity = null
+            lastVoicePrecipMm = null
+            lastVoiceRouteDistM = -100_000
+            lastVoiceAtMs = System.currentTimeMillis()
         } catch (_: Exception) {
             // ignore malformed JSON
         }
@@ -572,29 +591,20 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             elevation = dp(8).toFloat()
         }
 
-        // Larger, crisp, unclipped driver font sizes (15sp / 12sp / 13sp) using 100% of pill width
+        // Clean, crisp 2-line floating pill (ONLY upcoming weather + fuel station, zero middle text!)
         val titleTv = TextView(this).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
             maxWidth = maxTextWidthPx
             ellipsize = TextUtils.TruncateAt.END
-            text = "⛅ GoodRoad • Pogoda przed autem"
-        }
-
-        val subTv = TextView(this).apply {
-            setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            maxLines = 1
-            maxWidth = maxTextWidthPx
-            ellipsize = TextUtils.TruncateAt.END
-            text = "Dotknij: głos • Przesuń do krawędzi: zamknij"
+            text = "⛅ GoodRoad"
         }
 
         val fuelTv = TextView(this).apply {
             setTextColor(Color.parseColor("#38BDF8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
             maxWidth = maxTextWidthPx
@@ -604,12 +614,11 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(2)
+                topMargin = dp(3)
             }
         }
 
         container.addView(titleTv)
-        container.addView(subTv)
         container.addView(fuelTv)
 
         val params = WindowManager.LayoutParams(
@@ -718,7 +727,6 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             overlayView = container
             overlayParams = params
             pillTitleView = titleTv
-            pillSubView = subTv
             pillFuelView = fuelTv
         } catch (_: Exception) {
             overlayView = null
@@ -746,7 +754,6 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         currentSeverity = severity
         mainHandler.post {
             pillTitleView?.text = title
-            pillSubView?.text = subtitle
             if (!fuelLine.isNullOrBlank()) {
                 pillFuelView?.text = fuelLine
                 pillFuelView?.visibility = View.VISIBLE
@@ -759,9 +766,17 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             val wm = windowManager
             if (view != null) {
                 view.visibility = if (isAppInForeground) View.GONE else View.VISIBLE
-                view.requestLayout()
-                // Force WindowManager to re-measure WRAP_CONTENT width so longer text is NEVER clipped!
+                // Explicitly measure exact required width & height so Android WindowManager NEVER clips text!
+                val maxPillW = max(dp(200), resources.displayMetrics.widthPixels - dp(24))
+                view.measure(
+                    View.MeasureSpec.makeMeasureSpec(maxPillW, View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                )
                 if (wm != null && params != null) {
+                    params.width = view.measuredWidth
+                    params.height = view.measuredHeight
+                    val maxX = max(dp(6), resources.displayMetrics.widthPixels - view.measuredWidth - dp(6))
+                    params.x = params.x.coerceIn(dp(6), maxX)
                     try {
                         wm.updateViewLayout(view, params)
                     } catch (_: Exception) {
@@ -796,7 +811,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale.forLanguageTag("pl-PL")
-            tts?.setSpeechRate(1.04f)
+            tts?.setSpeechRate(0.98f)
             tts?.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
@@ -806,16 +821,16 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
-                    abandonAudioFocus()
+                    scheduleAbandonAudioFocus()
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    abandonAudioFocus()
+                    scheduleAbandonAudioFocus()
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
-                    abandonAudioFocus()
+                    scheduleAbandonAudioFocus()
                 }
             })
             ttsReady = true
@@ -828,15 +843,19 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     }
 
     private fun requestAudioFocus() {
+        abandonFocusRunnable?.let { mainHandler.removeCallbacks(it) }
+        abandonFocusRunnable = null
         val am = audioManager ?: return
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        // AUDIOFOCUS_GAIN_TRANSIENT cleanly ducks/pauses music and yields competing nav voice prompts
+        // so GoodRoad announcements are never drowned out over Bluetooth / car speakers!
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(attrs)
             .setAcceptsDelayedFocusGain(false)
-            .setWillPauseWhenDucked(false)
+            .setWillPauseWhenDucked(true)
             .build()
         audioFocusRequest = req
         try {
@@ -844,6 +863,13 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         } catch (_: Exception) {
             // ignore
         }
+    }
+
+    private fun scheduleAbandonAudioFocus() {
+        abandonFocusRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable { abandonAudioFocus() }
+        abandonFocusRunnable = r
+        mainHandler.postDelayed(r, 260L)
     }
 
     private fun abandonAudioFocus() {
@@ -863,10 +889,18 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             pendingSpeech = text
             return
         }
+        pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
         requestAudioFocus()
-        val params = Bundle()
-        val utteranceId = "goodroad_${UUID.randomUUID()}"
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        // Wait 200 ms after grabbing transient focus so car Bluetooth / music ducks BEFORE the first word
+        val speakTask = Runnable {
+            val params = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            }
+            val utteranceId = "goodroad_${UUID.randomUUID()}"
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        }
+        pendingSpeakRunnable = speakTask
+        mainHandler.postDelayed(speakTask, 200L)
     }
 
     private fun startLocationUpdates() {
@@ -1103,6 +1137,72 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             baselineTempC = aheadCp.tempC
             baselineSeverity = aheadCp.severity
             baselinePrecipMm = aheadCp.precipMm
+        }
+
+        // Adaptive voice updates as you drive (frequent if dynamic, rare if mild, silent if steady!)
+        maybeSpeakAdaptiveWeatherUpdate(aheadCp, carRouteDistM, location)
+    }
+
+    private fun maybeSpeakAdaptiveWeatherUpdate(aheadCp: RouteCheckpoint, carRouteDistM: Int, location: Location) {
+        if (!voiceEnabled) return
+        val nowMs = System.currentTimeMillis()
+        // Initialize baseline silently right after route start so we don't duplicate the 30s briefing
+        if (lastVoiceTempC == null) {
+            lastVoiceTempC = aheadCp.tempC
+            lastVoiceIcon = aheadCp.weatherIcon
+            lastVoiceSeverity = aheadCp.severity
+            lastVoicePrecipMm = aheadCp.precipMm
+            lastVoiceRouteDistM = carRouteDistM
+            return
+        }
+
+        val prevT = lastVoiceTempC ?: aheadCp.tempC
+        val prevIcon = lastVoiceIcon ?: aheadCp.weatherIcon
+        val prevSev = lastVoiceSeverity ?: 0
+        val prevP = lastVoicePrecipMm ?: 0.0
+
+        val distSinceLastKm = abs(carRouteDistM - lastVoiceRouteDistM) / 1000
+        val minSinceLast = (nowMs - lastVoiceAtMs) / 60_000L
+
+        val tempDiff = abs(aheadCp.tempC - prevT)
+        val crossedFreeze = (prevT > 1 && aheadCp.tempC <= 1) || (prevT <= 1 && aheadCp.tempC >= 3)
+        val precipChanged = (prevP < 0.3 && aheadCp.precipMm >= 0.6) || (prevP >= 0.6 && aheadCp.precipMm < 0.15)
+        val iconChanged = aheadCp.weatherIcon != prevIcon
+        val sevChanged = aheadCp.severity != prevSev
+
+        val isDynamic = sevChanged || crossedFreeze || precipChanged || iconChanged || tempDiff >= 3
+        val isMild = tempDiff >= 2
+
+        val distBuf = FloatArray(1)
+        Location.distanceBetween(location.latitude, location.longitude, aheadCp.lat, aheadCp.lon, distBuf)
+        val aheadKm = max(5, (distBuf[0] / 1000f).roundToInt())
+
+        var speech: String? = null
+        if (isDynamic && distSinceLastKm >= 20 && minSinceLast >= 10) {
+            speech = when {
+                prevT > 1 && aheadCp.tempC <= 1 ->
+                    "Zmiana pogody przed Tobą. Za około $aheadKm kilometrów temperatura spada do ${aheadCp.tempC} stopni, ${aheadCp.weatherText}. Uwaga na śliską nawierzchnię."
+                prevP >= 0.6 && aheadCp.precipMm < 0.15 && aheadCp.severity == 0 ->
+                    "Poprawa pogody przed Tobą. Za około $aheadKm kilometrów opady ustają, ${aheadCp.tempC} stopni, ${aheadCp.weatherText}."
+                aheadCp.alertTitle.isNotBlank() ->
+                    "Zmiana pogody przed Tobą. Za około $aheadKm kilometrów: ${aheadCp.alertTitle}, ${aheadCp.tempC} stopni."
+                else ->
+                    "Zmiana pogody przed Tobą. Za około $aheadKm kilometrów: ${aheadCp.weatherText}, temperatura ${aheadCp.tempC} stopni."
+            }
+        } else if (isMild && distSinceLastKm >= 70 && minSinceLast >= 35) {
+            speech =
+                "Aktualizacja pogody przed Tobą. Za około $aheadKm kilometrów ${aheadCp.tempC} stopni, ${aheadCp.weatherText}."
+        }
+        // Nearly constant weather (<= 1°C, same icon, no new hazard) -> stay peacefully silent!
+
+        if (speech != null) {
+            lastVoiceTempC = aheadCp.tempC
+            lastVoiceIcon = aheadCp.weatherIcon
+            lastVoiceSeverity = aheadCp.severity
+            lastVoicePrecipMm = aheadCp.precipMm
+            lastVoiceRouteDistM = carRouteDistM
+            lastVoiceAtMs = nowMs
+            speakPolish(speech)
         }
     }
 

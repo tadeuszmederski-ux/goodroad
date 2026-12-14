@@ -753,12 +753,26 @@ input:focus {
 
 .time-input-center {
   height: 38px;
+  width: 100%;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card) !important;
+  color: var(--text);
   text-align: center;
   font-family: 'JetBrains Mono', monospace;
   font-size: 1rem !important;
   font-weight: 800;
   padding: 6px 10px !important;
-  background: var(--bg-card) !important;
+  box-shadow: none;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.time-input-center:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .time-slider-wrap {

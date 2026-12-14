@@ -202,6 +202,7 @@ export class LiveDriveController {
     this.lastRerouteMs = 0;
     this.rerouting = false;
     this.recentSpeeds = [];
+    this.lastAdaptiveVoice = null;
   }
 
   /**
@@ -242,6 +243,7 @@ export class LiveDriveController {
   setRoutePoints(points, routeCoords = null) {
     this.evaluatedPoints = points || [];
     this.announcedKeys.clear();
+    this.lastAdaptiveVoice = null;
     if (Array.isArray(routeCoords) && routeCoords.length >= 2) {
       // Downsample route polyline (~every 8th point) for fast off-route distance check
       const step = Math.max(1, Math.floor(routeCoords.length / 260));
@@ -352,6 +354,43 @@ export class LiveDriveController {
       if (d < minD) {
         minD = d;
         closestIdx = i;
+      }
+    }
+
+    // Search ahead for upcoming point (~18+ km ahead) for dynamic-adaptive voice updates
+    const curDistM = this.evaluatedPoints[closestIdx]?.distanceM || 0;
+    const aheadPt =
+      this.evaluatedPoints.find((p, i) => i >= closestIdx && (p.distanceM || 0) >= curDistM + 18_000) ||
+      this.evaluatedPoints[Math.min(this.evaluatedPoints.length - 1, closestIdx + 1)];
+
+    if (this.voiceEnabled && aheadPt) {
+      const tNow = Math.round(aheadPt.weather.temp);
+      const iconNow = aheadPt.hazard.wmo.icon;
+      const sevNow = aheadPt.hazard.severity;
+      const pNow = aheadPt.weather.precipitation || 0;
+      const nowMs = Date.now();
+
+      if (!this.lastAdaptiveVoice) {
+        this.lastAdaptiveVoice = { t: tNow, icon: iconNow, sev: sevNow, p: pNow, distM: curDistM, ms: nowMs };
+      } else {
+        const prev = this.lastAdaptiveVoice;
+        const distSinceKm = Math.abs(curDistM - prev.distM) / 1000;
+        const minSince = (nowMs - prev.ms) / 60_000;
+        const tempDiff = Math.abs(tNow - prev.t);
+        const crossedFreeze = (prev.t > 1 && tNow <= 1) || (prev.t <= 1 && tNow >= 3);
+        const precipChanged = (prev.p < 0.3 && pNow >= 0.6) || (prev.p >= 0.6 && pNow < 0.15);
+        const isDynamic = sevNow !== prev.sev || crossedFreeze || precipChanged || iconNow !== prev.icon || tempDiff >= 3;
+        const isMild = tempDiff >= 2;
+        const aheadKm = Math.max(5, Math.round(haversineMeters(lat, lon, aheadPt.lat, aheadPt.lon) / 1000));
+
+        if (isDynamic && distSinceKm >= 20 && minSince >= 10) {
+          this.lastAdaptiveVoice = { t: tNow, icon: iconNow, sev: sevNow, p: pNow, distM: curDistM, ms: nowMs };
+          const desc = aheadPt.hazard.alerts[0]?.title || aheadPt.hazard.wmo.text;
+          speakPolish(`Zmiana pogody przed Tobą. Za około ${aheadKm} kilometrów: ${desc}, ${tNow} stopni.`);
+        } else if (isMild && distSinceKm >= 70 && minSince >= 35) {
+          this.lastAdaptiveVoice = { t: tNow, icon: iconNow, sev: sevNow, p: pNow, distM: curDistM, ms: nowMs };
+          speakPolish(`Aktualizacja pogody przed Tobą. Za około ${aheadKm} kilometrów ${tNow} stopni, ${aheadPt.hazard.wmo.text}.`);
+        }
       }
     }
 

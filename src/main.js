@@ -71,7 +71,6 @@ const el = {
   tabRouteBtn: document.getElementById('tabRouteBtn'),
   tabMapBtn: document.getElementById('tabMapBtn'),
   tabDriveBtn: document.getElementById('tabDriveBtn'),
-  showOnMapMobileBtn: document.getElementById('showOnMapMobileBtn'),
   themeToggleBtn: document.getElementById('themeToggleBtn'),
   themeIcon: document.getElementById('themeIcon'),
   settingsBtn: document.getElementById('settingsBtn'),
@@ -1662,7 +1661,6 @@ function bindEvents() {
   el.tabDriveBtn.addEventListener('click', toggleLiveDriveMode);
   el.tabRouteBtn.addEventListener('click', () => setMobileTab('route'));
   el.tabMapBtn.addEventListener('click', () => setMobileTab('map'));
-  el.showOnMapMobileBtn.addEventListener('click', () => setMobileTab('map'));
 
   el.liveRerouteBtn.addEventListener('click', async () => {
     const pos = liveDrive.getLastPosition();
