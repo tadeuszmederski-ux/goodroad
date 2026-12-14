@@ -17,8 +17,8 @@ android {
         applicationId = "pl.ekoinfo.goodroad"
         minSdk = 26
         targetSdk = 35
-        versionCode = 122 + ciRunNumber
-        versionName = "1.3"
+        versionCode = 140 + ciRunNumber
+        versionName = "1.4"
     }
 
     signingConfigs {

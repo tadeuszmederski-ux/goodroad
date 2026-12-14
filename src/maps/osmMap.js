@@ -89,6 +89,9 @@ export class OsmMapRenderer {
     this.lastRoadEvents = [];
     this.lastFuelStations = [];
     this.carMarker = null;
+    this.followCar = false;
+    this.userDraggedMap = false;
+    this.onFollowCarChange = null;
     this.routeBounds = null;
     this.theme = 'dark';
     this.lastRoute = null;
@@ -113,6 +116,13 @@ export class OsmMapRenderer {
     this.eventsGroup = L.layerGroup().addTo(this.map);
     this.fuelGroup = L.layerGroup().addTo(this.map);
     this.setTheme(theme);
+
+    this.map.on('dragstart', () => {
+      this.userDraggedMap = true;
+      if (this.followCar) {
+        this.setFollowCar(false);
+      }
+    });
 
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(() => {
@@ -219,9 +229,17 @@ export class OsmMapRenderer {
     this.map.flyTo([lat, lon], Math.max(this.map.getZoom(), zoom), { duration: 0.5 });
   }
 
-  centerOn(lat, lon, zoom = 13) {
+  setFollowCar(enabled) {
+    this.followCar = Boolean(enabled);
+    if (this.followCar) this.userDraggedMap = false;
+    if (this.onFollowCarChange) this.onFollowCarChange(this.followCar);
+  }
+
+  centerOn(lat, lon, zoom = 14) {
     if (!this.map) return;
-    this.map.flyTo([lat, lon], zoom, { duration: 0.6 });
+    this.setFollowCar(true);
+    const targetZoom = Math.max(this.map.getZoom() || 6, zoom);
+    this.map.setView([lat, lon], targetZoom, { animate: true });
   }
 
   setRadarFrame(host, path) {
@@ -343,6 +361,7 @@ export class OsmMapRenderer {
   }
 
   fitRoute() {
+    this.setFollowCar(false);
     if (this.map && this.routeBounds) {
       this.map.fitBounds(this.routeBounds, { padding: [46, 46] });
     }
@@ -360,6 +379,12 @@ export class OsmMapRenderer {
       this.carMarker = L.marker([lat, lon], { icon, zIndexOffset: 1000 }).addTo(this.map);
     } else {
       this.carMarker.setLatLng([lat, lon]);
+    }
+
+    // Keep vehicle locked in the exact center while zoomed in (map scrolls underneath!)
+    const currentZoom = this.map.getZoom() || 6;
+    if (this.followCar || (currentZoom >= 11 && !this.userDraggedMap)) {
+      this.map.panTo([lat, lon], { animate: true, duration: 0.35 });
     }
   }
 

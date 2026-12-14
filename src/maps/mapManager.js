@@ -111,8 +111,18 @@ export class MapManager {
     this.active.focusLatLon(lat, lon, zoom);
   }
 
-  centerOn(lat, lon, zoom = 13) {
+  centerOn(lat, lon, zoom = 14) {
     this.active.centerOn(lat, lon, zoom);
+  }
+
+  setFollowCar(enabled) {
+    this.osm.setFollowCar(enabled);
+    this.google.setFollowCar(enabled);
+  }
+
+  setOnFollowCarChange(cb) {
+    this.osm.onFollowCarChange = cb;
+    this.google.onFollowCarChange = cb;
   }
 
   renderRoute(route, evaluatedPoints, opts = { fitBounds: true }) {

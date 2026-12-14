@@ -1,5 +1,5 @@
-// Automatic Roadworks (Utrudnienia) & Roadside Fuel Stations (Stacje paliw) along route
-// Hybrid engine: fast Overpass corridor query + rock-solid Nominatim OSM segmented fallback (100% free, zero API key!)
+// Live Roadworks / Traffic Incidents (TomTom + Google Traffic Bottlenecks + OSM Overpass)
+// & Roadside Fuel Stations (Narrow-corridor Nominatim + Overpass, with right-side motorway twin priority)
 
 import { haversineMeters } from './routing.js';
 
@@ -8,6 +8,21 @@ const OVERPASS_ENDPOINTS = [
   'https://overpass.private.coffee/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter'
 ];
+
+const TOMTOM_CATEGORY_LABELS = {
+  1: { icon: '🚨', label: 'Wypadek' },
+  2: { icon: '🌫️', label: 'Mgła na drodze' },
+  3: { icon: '⚠️', label: 'Niebezpieczne warunki' },
+  4: { icon: '🌧️', label: 'Opady / ślisko' },
+  5: { icon: '🧊', label: 'Oblodzenie' },
+  6: { icon: '⛔', label: 'Korek drogowy' },
+  7: { icon: '🚧', label: 'Zwężenie / zamknięty pas' },
+  8: { icon: '⛔', label: 'Droga zamknięta' },
+  9: { icon: '🚧', label: 'Roboty drogowe' },
+  10: { icon: '💨', label: 'Silny wiatr' },
+  11: { icon: '🌊', label: 'Podtopienie' },
+  14: { icon: '🚗', label: 'Awaria pojazdu' }
+};
 
 async function queryOverpass(query, timeoutMs = 4500) {
   for (const endpoint of OVERPASS_ENDPOINTS) {
@@ -23,9 +38,8 @@ async function queryOverpass(query, timeoutMs = 4500) {
       clearTimeout(timer);
       if (!res.ok) continue;
       const text = await res.text();
-      if (!text || !text.trimStart().startsWith('{')) continue; // skip XHTML error pages
+      if (!text || !text.trimStart().startsWith('{')) continue;
       const data = JSON.parse(text);
-      // Reject Overpass runtime errors / timeouts or empty broken stubs (missing osm3s timestamp)
       if (data.remark || !Array.isArray(data.elements) || !data.osm3s?.timestamp_osm_base) {
         continue;
       }
@@ -37,7 +51,7 @@ async function queryOverpass(query, timeoutMs = 4500) {
   return null;
 }
 
-function buildRouteSamples(coords, stepMeters = 200) {
+function buildRouteSamples(coords, stepMeters = 180) {
   const samples = [];
   let cumDist = 0;
   let lastKeptDist = -stepMeters;
@@ -93,7 +107,7 @@ function closestRouteMatch(lat, lon, samples) {
   };
 }
 
-function buildCorridorPolyline(coords, maxPoints = 75) {
+function buildCorridorPolyline(coords, maxPoints = 70) {
   if (coords.length <= maxPoints) return coords;
   const out = [];
   const step = (coords.length - 1) / (maxPoints - 1);
@@ -134,7 +148,8 @@ function buildFuelStationObj({ id, lat, lon, match, brandRaw, nameRaw, openingHo
   const is24h = /24\/7/i.test(openingHours || '');
   const sideLabel = match.side === 'right' ? 'Prawa str.' : match.side === 'left' ? 'Lewa str.' : 'Przy drodze';
   const sideIcon = match.side === 'right' ? '➡️' : match.side === 'left' ? '⬅️' : '🛣️';
-  const sideShort = match.side === 'right' ? 'Prawa' : match.side === 'left' ? 'Lewa' : '';
+  // Compact single-letter code for floating pill ("P" / "L")
+  const sideShort = match.side === 'right' ? 'P' : match.side === 'left' ? 'L' : '';
 
   const richness =
     (brandRaw ? 3 : 0) +
@@ -165,32 +180,154 @@ function buildFuelStationObj({ id, lat, lon, match, brandRaw, nameRaw, openingHo
   };
 }
 
-function dedupeFuelStations(rawStations) {
+/**
+ * Deduplicate same-side OSM node+way duplicates AND apply motorway right-side priority:
+ * When twin stations exist at roughly the same kilometer (<= 1.4 km) on BOTH right (P) and left (L) sides
+ * (typical motorway/expressway twin MOPs like on A4/A1/S7), keep the RIGHT-side station and hide the
+ * unreachable opposite-side left twin! Standalone left-side stations (no right twin nearby) are still kept.
+ */
+function dedupeAndPrioritizeFuelStations(rawStations) {
   const sorted = [...rawStations].sort((a, b) => a.routeDistM - b.routeDistM || b.richness - a.richness);
   const deduped = [];
+
   for (const st of sorted) {
-    const duplicateIdx = deduped.findIndex(
+    const dupIdx = deduped.findIndex(
       (prev) =>
         Math.abs(prev.routeDistM - st.routeDistM) < 260 &&
-        (prev.side === st.side || prev.brand === st.brand || haversineMeters(prev.lat, prev.lon, st.lat, st.lon) < 180)
+        (prev.side === st.side || haversineMeters(prev.lat, prev.lon, st.lat, st.lon) < 170)
     );
-    if (duplicateIdx >= 0) {
-      if (st.richness > deduped[duplicateIdx].richness) {
-        deduped[duplicateIdx] = st;
+    if (dupIdx >= 0) {
+      // Prefer right side on exact same spot, or richer metadata
+      const prev = deduped[dupIdx];
+      if ((st.side === 'right' && prev.side !== 'right') || (st.side === prev.side && st.richness > prev.richness)) {
+        deduped[dupIdx] = st;
       }
     } else {
       deduped.push(st);
     }
   }
-  return deduped;
+
+  // Motorway/expressway twin-MOP filter: if a RIGHT-side station exists within ±1400 m of a LEFT-side station,
+  // suppress the opposite-side LEFT twin so the driver is always guided to the right-side MOP!
+  const rightStations = deduped.filter((s) => s.side === 'right');
+  return deduped.filter((st) => {
+    if (st.side !== 'left') return true;
+    const hasRightTwin = rightStations.some((rs) => Math.abs(rs.routeDistM - st.routeDistM) <= 1400);
+    return !hasRightTwin;
+  });
 }
 
 /**
- * Rock-solid Nominatim segmented corridor search for roadside fuel stations (<= 280 m).
- * Streams results via onFuelProgress so the first stations appear within ~1 second!
+ * Fetch real-time roadworks, lane closures, and accidents via TomTom Traffic Incidents API v5
+ * (free tier: 2,500 req/day, no credit card required).
+ */
+async function fetchTomTomIncidents(route, samples, tomtomApiKey) {
+  const key = (tomtomApiKey || '').trim();
+  if (!key) return { events: [], used: false };
+
+  const coords = route.coordinates;
+  let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+  for (const [lat, lon] of coords) {
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lon < minLon) minLon = lon;
+    if (lon > maxLon) maxLon = lon;
+  }
+
+  // TomTom bbox: minLon,minLat,maxLon,maxLat (note: split if bbox area > 10,000 km2 — we chunk by ~100 km!)
+  const totalDistM = route.totalDistanceM || samples[samples.length - 1]?.distM || 0;
+  const numChunks = Math.max(1, Math.min(4, Math.ceil(totalDistM / 110_000)));
+  const chunkSize = Math.max(1, Math.floor(samples.length / numChunks));
+  const events = [];
+  let anyOk = false;
+
+  for (let c = 0; c < numChunks; c++) {
+    const startIdx = c * chunkSize;
+    const endIdx = c === numChunks - 1 ? samples.length : Math.min(samples.length, (c + 1) * chunkSize + 1);
+    const chunk = samples.slice(startIdx, endIdx);
+    if (chunk.length === 0) continue;
+
+    let cMinLat = 90, cMaxLat = -90, cMinLon = 180, cMaxLon = -180;
+    for (const p of chunk) {
+      if (p.lat < cMinLat) cMinLat = p.lat;
+      if (p.lat > cMaxLat) cMaxLat = p.lat;
+      if (p.lon < cMinLon) cMinLon = p.lon;
+      if (p.lon > cMaxLon) cMaxLon = p.lon;
+    }
+
+    const bbox = `${(cMinLon - 0.02).toFixed(4)},${(cMinLat - 0.02).toFixed(4)},${(cMaxLon + 0.02).toFixed(4)},${(cMaxLat + 0.02).toFixed(4)}`;
+    const fields = encodeURIComponent(
+      '{incidents{type,geometry{type,coordinates},properties{iconCategory,magnitudeOfDelay,events{description},from,to,roadNumbers,delay,length}}}'
+    );
+    const url =
+      `https://api.tomtom.com/traffic/services/5/incidentDetails` +
+      `?key=${encodeURIComponent(key)}` +
+      `&bbox=${bbox}` +
+      `&fields=${fields}` +
+      `&language=pl-PL` +
+      `&categoryFilter=1,6,7,8,9` +
+      `&timeValidityFilter=present`;
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      anyOk = true;
+      const data = await res.json();
+      const list = Array.isArray(data?.incidents) ? data.incidents : [];
+
+      for (let i = 0; i < list.length; i++) {
+        const inc = list[i];
+        const geom = inc?.geometry;
+        let lat = null, lon = null;
+        if (geom?.type === 'Point' && Array.isArray(geom.coordinates)) {
+          [lon, lat] = geom.coordinates;
+        } else if (geom?.type === 'LineString' && Array.isArray(geom.coordinates) && geom.coordinates.length > 0) {
+          const mid = geom.coordinates[Math.floor(geom.coordinates.length / 2)];
+          [lon, lat] = mid;
+        }
+        if (typeof lat !== 'number' || typeof lon !== 'number') continue;
+
+        const match = closestRouteMatch(lat, lon, samples);
+        if (match.offsetM > 320) continue;
+
+        const props = inc.properties || {};
+        const cat = TOMTOM_CATEGORY_LABELS[props.iconCategory] || { icon: '🚧', label: 'Utrudnienie drogowe' };
+        const roadRef = Array.isArray(props.roadNumbers) && props.roadNumbers.length > 0 ? ` (${props.roadNumbers[0]})` : '';
+        const desc = props.events?.[0]?.description || '';
+        const delayMin = props.delay ? Math.round(props.delay / 60) : 0;
+        const fromTo = props.from && props.to ? `${props.from} → ${props.to}` : props.from || '';
+        const detailParts = [desc, fromTo, delayMin >= 2 ? `opóźnienie +${delayMin} min` : ''].filter(Boolean);
+
+        events.push({
+          id: `tt-${c}-${i}-${Math.round(match.routeDistM)}`,
+          kind: 'roadwork',
+          source: 'tomtom',
+          icon: cat.icon,
+          lat,
+          lon,
+          routeDistM: Math.round(match.routeDistM),
+          distanceKm: Math.round(match.routeDistM / 1000),
+          title: `${cat.label}${roadRef}`,
+          detail: detailParts.join(' • ') || 'Zdarzenie na żywo (TomTom Traffic)'
+        });
+      }
+    } catch {
+      // ignore chunk error
+    }
+  }
+
+  return { events, used: anyOk };
+}
+
+/**
+ * Narrow-corridor Nominatim segmented search (~24 km chunks, ±0.008° width, 420 m MOP offset)
+ * so dense cities along A4 never push motorway MOP stations out of the top-40 results!
  */
 async function fetchFuelViaNominatim(samples, totalDistM, onFuelProgress) {
-  const numSegs = Math.max(1, Math.min(5, Math.ceil(totalDistM / 55_000)));
+  const numSegs = Math.max(1, Math.min(9, Math.ceil(totalDistM / 25_000)));
   const segSize = Math.max(1, Math.floor(samples.length / numSegs));
   const collected = [];
   let anySuccess = false;
@@ -209,7 +346,8 @@ async function fetchFuelViaNominatim(samples, totalDistM, onFuelProgress) {
       if (p.lon > maxLon) maxLon = p.lon;
     }
 
-    const vb = `${(minLon - 0.02).toFixed(4)},${(maxLat + 0.015).toFixed(4)},${(maxLon + 0.02).toFixed(4)},${(minLat - 0.015).toFixed(4)}`;
+    // Tight ~900 m corridor padding focuses Nominatim strictly on the highway / MOPs instead of side towns!
+    const vb = `${(minLon - 0.012).toFixed(4)},${(maxLat + 0.008).toFixed(4)},${(maxLon + 0.012).toFixed(4)},${(minLat - 0.008).toFixed(4)}`;
     const url =
       `https://nominatim.openstreetmap.org/search?format=jsonv2&q=fuel&viewbox=${vb}&bounded=1&limit=40&extratags=1&accept-language=pl`;
 
@@ -228,7 +366,8 @@ async function fetchFuelViaNominatim(samples, totalDistM, onFuelProgress) {
             const lon = parseFloat(it.lon);
             if (Number.isNaN(lat) || Number.isNaN(lon)) continue;
             const match = closestRouteMatch(lat, lon, samples);
-            if (match.offsetM > 280) continue;
+            // 420 m captures motorway MOP service-area ramps & canopies set back from the main A4/A1/S7 lanes
+            if (match.offsetM > 420) continue;
 
             const et = it.extratags || {};
             const fallbackName = (it.name || (it.display_name || '').split(',')[0] || '').trim();
@@ -247,7 +386,7 @@ async function fetchFuelViaNominatim(samples, totalDistM, onFuelProgress) {
           }
 
           if (onFuelProgress) {
-            onFuelProgress(dedupeFuelStations(collected), s + 1 < numSegs);
+            onFuelProgress(dedupeAndPrioritizeFuelStations(collected), s + 1 < numSegs);
           }
         }
       }
@@ -255,32 +394,51 @@ async function fetchFuelViaNominatim(samples, totalDistM, onFuelProgress) {
       // continue to next segment
     }
 
-    // Polite pacing between Nominatim segments (respects 1 req/s OSM policy)
     if (s < numSegs - 1) {
-      await new Promise((r) => setTimeout(r, 750));
+      await new Promise((r) => setTimeout(r, 600));
     }
   }
 
   return {
-    fuelStations: dedupeFuelStations(collected),
+    fuelStations: dedupeAndPrioritizeFuelStations(collected),
     ok: anySuccess
   };
 }
 
+function dedupeRoadEvents(list) {
+  const sorted = [...list].sort((a, b) => a.routeDistM - b.routeDistM);
+  const out = [];
+  for (const item of sorted) {
+    const prev = out[out.length - 1];
+    if (!prev || item.routeDistM - prev.routeDistM >= 1400) {
+      out.push(item);
+    } else if (item.source === 'tomtom' && prev.source !== 'tomtom') {
+      // Prefer explicit TomTom roadwork/accident description over generic slowdown
+      out[out.length - 1] = item;
+    }
+  }
+  return out;
+}
+
 /**
- * Fetch BOTH roadworks (🚧) and roadside fuel stations (⛽ ≤ 260–280 m).
- * Tries Overpass first (fast 4.5s timeout); if Overpass is down or overloaded, seamlessly
- * falls back to Nominatim segmented corridor search so fuel stations ALWAYS load!
+ * Fetch BOTH live roadworks/incidents (TomTom + Google Traffic Bottlenecks + OSM Overpass)
+ * and roadside fuel stations (≤ 420 m MOP-ready corridor with right-side twin priority).
  */
-export async function fetchRoadAndFuelAlongRoute(route, { onFuelProgress } = {}) {
+export async function fetchRoadAndFuelAlongRoute(route, { tomtomApiKey = '', onFuelProgress } = {}) {
   const coords = route?.coordinates;
   if (!coords || coords.length < 2) {
-    return { roadworks: [], all: [], fuelStations: [], roadworksOk: true, fuelOk: true };
+    return { roadworks: [], all: [], fuelStations: [], roadworksOk: true, fuelOk: true, roadSources: [] };
   }
 
   const samples = buildRouteSamples(coords, 180);
   const totalDistM = route.totalDistanceM || samples[samples.length - 1]?.distM || 0;
 
+  // 1. Always include live Google Routes traffic bottlenecks (SLOW / TRAFFIC_JAM) immediately (0 extra API cost!)
+  const googleBottlenecks = Array.isArray(route.trafficBottlenecks) ? route.trafficBottlenecks : [];
+  const roadSources = [];
+  if (route.hasLiveTraffic) roadSources.push('Google');
+
+  // 2. Fetch TomTom Live Incidents (if user provided optional free TomTom key) in parallel with Overpass
   let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
   for (const [lat, lon] of coords) {
     if (lat < minLat) minLat = lat;
@@ -294,7 +452,7 @@ export async function fetchRoadAndFuelAlongRoute(route, { onFuelProgress } = {})
   const corridorPts = buildCorridorPolyline(coords, 70);
   const polyArg = corridorPts.map(([lat, lon]) => `${lat.toFixed(4)},${lon.toFixed(4)}`).join(',');
 
-  const query = `
+  const overpassQuery = `
 [out:json][timeout:10];
 (
   way["highway"="construction"]["construction"~"motorway|trunk|primary|secondary"](${bbox});
@@ -304,12 +462,19 @@ export async function fetchRoadAndFuelAlongRoute(route, { onFuelProgress } = {})
 out center tags;
   `.trim();
 
-  const data = await queryOverpass(query, 4500);
-  if (data) {
-    const roadworks = [];
-    const rawStations = [];
+  const [ttRes, overpassData] = await Promise.all([
+    fetchTomTomIncidents(route, samples, tomtomApiKey),
+    queryOverpass(overpassQuery, 4500)
+  ]);
 
-    for (const el of data.elements) {
+  if (ttRes.used) roadSources.push('TomTom');
+
+  const osmRoadworks = [];
+  const overpassFuel = [];
+
+  if (overpassData) {
+    roadSources.push('OSM');
+    for (const el of overpassData.elements) {
       const lat = el.lat ?? el.center?.lat;
       const lon = el.lon ?? el.center?.lon;
       if (typeof lat !== 'number' || typeof lon !== 'number') continue;
@@ -318,8 +483,8 @@ out center tags;
       const match = closestRouteMatch(lat, lon, samples);
 
       if (tags.amenity === 'fuel') {
-        if (match.offsetM > 260) continue;
-        rawStations.push(
+        if (match.offsetM > 420) continue;
+        overpassFuel.push(
           buildFuelStationObj({
             id: `fuel-${el.type}-${el.id}`,
             lat,
@@ -332,11 +497,12 @@ out center tags;
           })
         );
       } else {
-        if (match.offsetM > 350) continue;
+        if (match.offsetM > 380) continue;
         const name = tags.name || tags.ref || tags.description || null;
-        roadworks.push({
+        osmRoadworks.push({
           id: `work-${el.type}-${el.id}`,
           kind: 'roadwork',
+          source: 'osm',
           icon: '🚧',
           lat,
           lon,
@@ -347,46 +513,32 @@ out center tags;
         });
       }
     }
+  }
 
-    roadworks.sort((a, b) => a.routeDistM - b.routeDistM);
-    const dedupedWorks = [];
-    for (const item of roadworks) {
-      const prev = dedupedWorks[dedupedWorks.length - 1];
-      if (!prev || item.routeDistM - prev.routeDistM >= 1800) {
-        dedupedWorks.push(item);
-      }
-    }
+  const combinedWorks = dedupeRoadEvents([...ttRes.events, ...googleBottlenecks, ...osmRoadworks]);
+  const roadworksOk = ttRes.used || Boolean(overpassData) || Boolean(route.hasLiveTraffic);
 
-    const dedupedFuel = dedupeFuelStations(rawStations);
-    if (dedupedFuel.length > 0) {
-      return {
-        roadworks: dedupedWorks,
-        all: dedupedWorks,
-        fuelStations: dedupedFuel,
-        roadworksOk: true,
-        fuelOk: true
-      };
-    }
-
-    // Overpass responded for roadworks but returned 0 fuel stations -> supplement fuel via Nominatim!
-    const nom = await fetchFuelViaNominatim(samples, totalDistM, onFuelProgress);
+  const dedupedOverpassFuel = dedupeAndPrioritizeFuelStations(overpassFuel);
+  if (dedupedOverpassFuel.length > 0) {
     return {
-      roadworks: dedupedWorks,
-      all: dedupedWorks,
-      fuelStations: nom.fuelStations,
-      roadworksOk: true,
-      fuelOk: nom.ok
+      roadworks: combinedWorks,
+      all: combinedWorks,
+      fuelStations: dedupedOverpassFuel,
+      roadworksOk,
+      fuelOk: true,
+      roadSources
     };
   }
 
-  // Overpass servers are down/overloaded -> seamlessly load fuel stations via Nominatim!
+  // Fallback to narrow-corridor Nominatim (reliable even when Overpass is down!)
   const nom = await fetchFuelViaNominatim(samples, totalDistM, onFuelProgress);
   return {
-    roadworks: [],
-    all: [],
+    roadworks: combinedWorks,
+    all: combinedWorks,
     fuelStations: nom.fuelStations,
-    roadworksOk: false,
-    fuelOk: nom.ok
+    roadworksOk,
+    fuelOk: nom.ok,
+    roadSources
   };
 }
 

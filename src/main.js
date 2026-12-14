@@ -1,6 +1,7 @@
 // Goodroad — Main Application Controller
 
 import {
+  APP_VERSION,
   PRESET_ROUTES,
   SEVERITY_LABELS,
   addPlaceToHistory,
@@ -30,6 +31,7 @@ import {
   LiveDriveController,
   buildRouteBriefingText,
   isSpeechRecognitionSupported,
+  speakChangedRouteWeather,
   speakRouteBriefing,
   startVoiceDictation
 } from './ui/voice.js';
@@ -54,6 +56,7 @@ const state = {
   evaluation: null,
   departureOptions: null,
   fuelStations: [],
+  roadEvents: [],
   selectedPointIndex: 0
 };
 
@@ -183,6 +186,8 @@ const el = {
   googleApiKeyInput: document.getElementById('googleApiKeyInput'),
   toggleKeyVisibilityBtn: document.getElementById('toggleKeyVisibilityBtn'),
   copyKeyBtn: document.getElementById('copyKeyBtn'),
+  tomtomApiKeyInput: document.getElementById('tomtomApiKeyInput'),
+  toggleTomtomKeyBtn: document.getElementById('toggleTomtomKeyBtn'),
   settingShowTraffic: document.getElementById('settingShowTraffic'),
   settingAutoVoice: document.getElementById('settingAutoVoice'),
   clearKeyBtn: document.getElementById('clearKeyBtn'),
@@ -203,7 +208,7 @@ const liveDrive = new LiveDriveController({
     const borderColors = ['#22c55e', '#eab308', '#f97316', '#ef4444'];
     el.liveHud.style.borderColor = borderColors[severity] || '#38bdf8';
   },
-  onOffRoute: async (lat, lon) => {
+  onOffRoute: async (lat, lon, { inDenseCity = false } = {}) => {
     if (!state.destination) {
       liveDrive.setRerouting(false);
       return;
@@ -214,6 +219,9 @@ const liveDrive = new LiveDriveController({
       el.originInput.value = name;
       setDepartureDate(new Date(), false);
       await planTrip();
+      if (!inDenseCity && liveDrive.voiceEnabled && state.route && state.evaluation) {
+        speakChangedRouteWeather(state.route, state.evaluation.summary, state.evaluation.points);
+      }
     } finally {
       liveDrive.setRerouting(false);
     }
@@ -741,6 +749,7 @@ async function loadRoadAndFuelForRoute(route) {
 
   try {
     const res = await fetchRoadAndFuelAlongRoute(route, {
+      tomtomApiKey: state.settings.tomtomApiKey || '',
       onFuelProgress: (partialStations, moreComing) => {
         if (seq !== roadEventsReqSeq) return;
         renderFuelUi(partialStations, moreComing);
@@ -748,17 +757,19 @@ async function loadRoadAndFuelForRoute(route) {
     });
     if (seq !== roadEventsReqSeq) return; // outdated route
 
-    // 1. Roadworks
+    // 1. Roadworks & Live Traffic Incidents
+    state.roadEvents = res.all || [];
+    const srcLabel = res.roadSources && res.roadSources.length > 0 ? res.roadSources.join(' + ') : 'OSM';
     if (!res.roadworksOk) {
       el.roadEventsStatus.textContent = 'Serwer OSM chwilowo zajęty';
-      el.roadEventsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Publiczny serwer robót drogowych OSM chwilowo nie odpowiada. Korki i utrudnienia na żywo widać nadal na mapie Google.</div>`;
+      el.roadEventsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Publiczny serwer OSM chwilowo nie odpowiada. Dodaj w ⚙️ darmowy klucz TomTom (bez karty), aby mieć dokładne roboty na A4 na żywo.</div>`;
     } else {
       mapManager.renderRoadEvents(res.all);
       liveDrive.setRoadEvents(res.all);
-      el.roadEventsStatus.textContent = `${res.roadworks.length} utr. (OSM)`;
+      el.roadEventsStatus.textContent = `${res.roadworks.length} utr. (${srcLabel})`;
 
       if (res.all.length === 0) {
-        el.roadEventsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Brak zgłoszonych robót drogowych OSM bezpośrednio na tej trasie.</div>`;
+        el.roadEventsList.innerHTML = `<div style="font-size:0.77rem;color:var(--text-muted);padding:4px 2px;">Brak wykrytych utrudnień na trasie (${escapeHtml(srcLabel)}). ${!state.settings.tomtomApiKey ? 'Wskazówka: w ⚙️ możesz dodać darmowy klucz TomTom dla bieżących robót drogowych na A4.' : ''}</div>`;
       } else {
         el.roadEventsList.innerHTML = res.all
           .map(
@@ -829,6 +840,9 @@ function buildNativeRoutePayload() {
     score: summary?.score ?? 100,
     maxSeverity: summary?.maxSeverity ?? 0,
     voiceEnabled: state.settings.autoVoice !== false,
+    destinationLat: state.destination?.lat ?? points[points.length - 1]?.lat ?? 0,
+    destinationLon: state.destination?.lon ?? points[points.length - 1]?.lon ?? 0,
+    destinationLabel: state.destination?.label || '',
     checkpoints: (points || []).map((pt, idx) => {
       const top = pt.hazard?.alerts?.[0] || null;
       return {
@@ -840,6 +854,9 @@ function buildNativeRoutePayload() {
         placeName: pt.placeName || `${Math.round((pt.distanceM || 0) / 1000)} km trasy`,
         etaText: formatClock(pt.etaMs),
         temp: Math.round(pt.weather?.temp ?? 0),
+        weatherIcon: pt.hazard?.wmo?.icon || '⛅',
+        weatherText: pt.hazard?.wmo?.text || 'Dobre warunki',
+        precipMm: Number((pt.weather?.precipitation ?? 0).toFixed(1)),
         severity: pt.hazard?.severity ?? 0,
         icon: top?.icon || pt.hazard?.wmo?.icon || '✅',
         alertCode: top?.code || '',
@@ -856,6 +873,14 @@ function buildNativeRoutePayload() {
       brand: st.brand,
       is24h: Boolean(st.is24h),
       sideShort: st.sideShort || ''
+    })),
+    roadworks: (state.roadEvents || []).map((ev) => ({
+      lat: ev.lat,
+      lon: ev.lon,
+      routeDistM: ev.routeDistM || 0,
+      distanceKm: ev.distanceKm || 0,
+      icon: ev.icon || '🚧',
+      title: ev.title || 'Utrudnienie'
     }))
   };
   return JSON.stringify(payload);
@@ -1126,6 +1151,7 @@ function openSettingsModal() {
   const radio = document.querySelector(`input[name="mapProvider"][value="${s.provider}"]`);
   if (radio) radio.checked = true;
   el.googleApiKeyInput.value = s.googleApiKey || '';
+  if (el.tomtomApiKeyInput) el.tomtomApiKeyInput.value = s.tomtomApiKey || '';
   el.homeAddressInput.value = s.homeAddress?.label || '';
   pendingHomePlace = s.homeAddress ? { ...s.homeAddress } : null;
   el.settingShowTraffic.checked = s.showTraffic !== false;
@@ -1173,6 +1199,7 @@ async function handleSaveSettings() {
   const keyChanged = (state.settings.googleApiKey || '') !== apiKey;
   state.settings.provider = selectedProvider;
   state.settings.googleApiKey = apiKey;
+  state.settings.tomtomApiKey = el.tomtomApiKeyInput ? el.tomtomApiKeyInput.value.trim() : (state.settings.tomtomApiKey || '');
   state.settings.showTraffic = el.settingShowTraffic.checked;
   state.settings.autoVoice = el.settingAutoVoice.checked;
   resetGoogleRoutesCache();
@@ -1772,12 +1799,39 @@ function bindEvents() {
     showMapToast(`🛣️ Trasa: ${mode.label}`);
   });
 
+  // Keep vehicle dead-center while zoomed in (map scrolls underneath!)
+  let followWatchId = null;
+  const stopFollowWatch = () => {
+    if (followWatchId != null) {
+      navigator.geolocation.clearWatch(followWatchId);
+      followWatchId = null;
+    }
+  };
+  const startFollowWatch = () => {
+    if (!('geolocation' in navigator) || followWatchId != null || liveDrive.active) return;
+    followWatchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        mapManager.setCarPosition(pos.coords.latitude, pos.coords.longitude);
+      },
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
+    );
+  };
+
+  mapManager.setOnFollowCarChange((locked) => {
+    el.centerMeBtn.classList.toggle('active', locked);
+    if (!locked && !liveDrive.active) {
+      stopFollowWatch();
+    }
+  });
+
   el.centerMeBtn.addEventListener('click', () => {
     const known = liveDrive.getLastPosition();
     if (known) {
       mapManager.setCarPosition(known.lat, known.lon);
-      mapManager.centerOn(known.lat, known.lon, 13);
-      showMapToast('📍 Wycentrowano na Twoją pozycję');
+      mapManager.centerOn(known.lat, known.lon, 14);
+      startFollowWatch();
+      showMapToast('🛣️ Śledzenie auta w środku mapy');
       return;
     }
     if (!('geolocation' in navigator)) {
@@ -1785,15 +1839,16 @@ function bindEvents() {
       return;
     }
     el.centerMeBtn.classList.add('loading');
-    showMapToast('📍 Szukam pozycji GPS…');
+    showMapToast('🛣️ Szukam pozycji GPS…');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = pos.coords.latitude;
         const lon = pos.coords.longitude;
         mapManager.setCarPosition(lat, lon);
-        mapManager.centerOn(lat, lon, 13);
+        mapManager.centerOn(lat, lon, 14);
+        startFollowWatch();
         el.centerMeBtn.classList.remove('loading');
-        showMapToast('📍 Wycentrowano na Twoją pozycję');
+        showMapToast('🛣️ Śledzenie auta w środku mapy');
       },
       () => {
         el.centerMeBtn.classList.remove('loading');
@@ -1804,6 +1859,7 @@ function bindEvents() {
   });
 
   el.fitRouteBtn.addEventListener('click', () => {
+    stopFollowWatch();
     mapManager.fitRoute();
     showMapToast('🎯 Widok całej trasy');
   });
@@ -1871,6 +1927,11 @@ function bindEvents() {
   });
   el.toggleKeyVisibilityBtn.addEventListener('click', () => {
     el.googleApiKeyInput.type = el.googleApiKeyInput.type === 'password' ? 'text' : 'password';
+  });
+  el.toggleTomtomKeyBtn?.addEventListener('click', () => {
+    if (el.tomtomApiKeyInput) {
+      el.tomtomApiKeyInput.type = el.tomtomApiKeyInput.type === 'password' ? 'text' : 'password';
+    }
   });
   el.copyKeyBtn?.addEventListener('click', async () => {
     const val = el.googleApiKeyInput.value.trim();
@@ -2106,6 +2167,14 @@ const APK_LATEST_CACHED_KEY = 'goodroad_apk_latest_ts';
 async function checkForApkReleaseUpdate() {
   if (!window.GoodRoadAndroid || !el.apkUpdateBanner) return;
   try {
+    // 1. Direct version check: older installed APKs (v1.2 / v1.3 without getAppVersionName or older versionName)
+    // immediately get notified about v1.4 native improvements!
+    const installedVer =
+      typeof window.GoodRoadAndroid.getAppVersionName === 'function'
+        ? window.GoodRoadAndroid.getAppVersionName()
+        : '1.3';
+    const isOlderInstalledApk = installedVer !== APP_VERSION;
+
     let latestTs = localStorage.getItem(APK_LATEST_CACHED_KEY) || '';
     const lastCheck = parseInt(localStorage.getItem(APK_LAST_CHECK_KEY) || '0', 10);
 
@@ -2128,26 +2197,27 @@ async function checkForApkReleaseUpdate() {
       }
     }
 
-    if (!latestTs) return;
     const seenTs = localStorage.getItem(APK_SEEN_KEY);
-    // On brand-new install, record current release as installed so we don't nag immediately
-    if (!seenTs) {
+    const hasNewerReleaseTs = Boolean(latestTs && seenTs && latestTs !== seenTs);
+
+    if (!seenTs && latestTs && !isOlderInstalledApk) {
       localStorage.setItem(APK_SEEN_KEY, latestTs);
       return;
     }
 
-    if (latestTs !== seenTs) {
-      const dt = new Date(latestTs);
-      const dateStr = Number.isNaN(dt.getTime())
-        ? ''
-        : ` (${dt.toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' })}, ${formatClock(dt.getTime())})`;
+    if (isOlderInstalledApk || hasNewerReleaseTs) {
+      const dt = latestTs ? new Date(latestTs) : null;
+      const dateStr =
+        dt && !Number.isNaN(dt.getTime())
+          ? ` (${dt.toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' })}, ${formatClock(dt.getTime())})`
+          : '';
       if (el.apkUpdateSub) {
-        el.apkUpdateSub.textContent = `Nowa wersja (.apk)${dateStr} — kliknij, aby zaktualizować bez utraty danych`;
+        el.apkUpdateSub.textContent = `Dostępna wersja v${APP_VERSION}${dateStr} — kliknij, aby zaktualizować bez utraty danych`;
       }
       el.apkUpdateBanner.classList.remove('hidden');
 
       const markSeen = () => {
-        localStorage.setItem(APK_SEEN_KEY, latestTs);
+        if (latestTs) localStorage.setItem(APK_SEEN_KEY, latestTs);
         el.apkUpdateBanner.classList.add('hidden');
       };
       el.apkUpdateDismissBtn?.addEventListener('click', markSeen, { once: true });

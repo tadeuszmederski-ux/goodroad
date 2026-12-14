@@ -114,6 +114,30 @@ export function speakRouteBriefing(route, summary, points = [], { launchingApp =
   return speakPolish(msg, { onStart, onEnd });
 }
 
+export function speakChangedRouteWeather(route, summary, points = []) {
+  if (!route || !summary) return false;
+  const distKm = Math.round((route.totalDistanceM || 0) / 1000);
+  const aheadPt =
+    points.find((p) => (p.distanceM || 0) >= 18_000) ||
+    points[Math.min(1, points.length - 1)] ||
+    points[0];
+  let msg = `Zmieniono trasę. Nowy dystans ${distKm} kilometrów. `;
+  const sorted = [...(summary.warnings || [])].sort(
+    (a, b) => a.pointIndex - b.pointIndex || b.severity - a.severity
+  );
+  if (sorted.length > 0) {
+    const nearest = sorted[0];
+    const where = cleanPlaceForSpeech(nearest.placeName);
+    const placePart = where && !where.includes('km trasy') ? ` w ${where}` : '';
+    msg += `Na zmienionej trasie za ${nearest.distanceKm} kilometrów${placePart}: ${nearest.title}. `;
+  } else if (aheadPt) {
+    msg += `Przed Tobą ${Math.round(aheadPt.weather.temp)} stopni, ${aheadPt.hazard.wmo.text}. Bez ostrzeżeń. `;
+  } else {
+    msg += 'Na zmienionej trasie dobra pogoda bez ostrzeżeń.';
+  }
+  return speakPolish(msg);
+}
+
 export function isSpeechRecognitionSupported() {
   return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 }
@@ -177,6 +201,42 @@ export class LiveDriveController {
     this.lastPos = null;
     this.lastRerouteMs = 0;
     this.rerouting = false;
+    this.recentSpeeds = [];
+  }
+
+  /**
+   * Detect dense urban / city driving so GoodRoad skips noisy off-route weather announcements
+   * when maneuvering through city streets, roundabouts, or short detours near start/destination.
+   */
+  isDenseUrbanDriving(lat, lon, speedKmh) {
+    if (typeof speedKmh === 'number' && speedKmh >= 0) {
+      this.recentSpeeds.push(speedKmh);
+      if (this.recentSpeeds.length > 10) this.recentSpeeds.shift();
+    }
+
+    const avgSpeed =
+      this.recentSpeeds.length >= 3
+        ? this.recentSpeeds.reduce((s, v) => s + v, 0) / this.recentSpeeds.length
+        : speedKmh;
+
+    // Clearly on a highway / expressway / fast intercity road
+    if (typeof speedKmh === 'number' && speedKmh >= 62) return false;
+    if (typeof avgSpeed === 'number' && avgSpeed >= 56) return false;
+
+    // Near origin or destination (< 5.5 km) at city speeds -> dense urban maneuvering
+    const first = this.evaluatedPoints[0];
+    const last = this.evaluatedPoints[this.evaluatedPoints.length - 1];
+    const nearStart = first && haversineMeters(lat, lon, first.lat, first.lon) < 5500;
+    const nearEnd = last && haversineMeters(lat, lon, last.lat, last.lon) < 5500;
+    if ((nearStart || nearEnd) && (speedKmh == null || speedKmh < 55)) {
+      return true;
+    }
+
+    // Sustained low city speeds (< 46 km/h average) -> dense urban traffic
+    if (typeof avgSpeed === 'number' && avgSpeed < 46) {
+      return true;
+    }
+    return false;
   }
 
   setRoutePoints(points, routeCoords = null) {
@@ -264,23 +324,23 @@ export class LiveDriveController {
       return;
     }
 
-    // Off-route detection (> 3000 m from planned route, 90s cooldown) -> automatic recalculation!
+    // Off-route detection (> 2500 m from planned route, 90s cooldown) -> automatic recalculation!
+    // Skip off-route weather alerts during dense urban/city driving (unless diverged > 6 km).
     const distOffRouteM = this.distanceToRouteMeters(lat, lon);
     const nowMs = Date.now();
-    if (distOffRouteM > 3000 && !this.rerouting && nowMs - this.lastRerouteMs > 90_000 && this.onOffRoute) {
+    const inDenseCity = this.isDenseUrbanDriving(lat, lon, speedKmh);
+    const shouldReroute = distOffRouteM > 2500 && (!inDenseCity || distOffRouteM > 6000);
+    if (shouldReroute && !this.rerouting && nowMs - this.lastRerouteMs > 90_000 && this.onOffRoute) {
       this.lastRerouteMs = nowMs;
       this.rerouting = true;
       if (this.onHudUpdate) {
         this.onHudUpdate(
-          '🔄 Zjechano z trasy — przeliczam…',
-          `Odchylenie ${(distOffRouteM / 1000).toFixed(1)} km. Wyznaczam nową drogę i pogodę do celu.`,
+          '🔄 Zmieniono trasę — przeliczam pogodę…',
+          `Odchylenie ${(distOffRouteM / 1000).toFixed(1)} km. Sprawdzam warunki na nowej drodze.`,
           1
         );
       }
-      if (this.voiceEnabled) {
-        speakPolish('Zjechano z zaplanowanej trasy. Przeliczam nową drogę i prognozę pogody z bieżącej pozycji.');
-      }
-      this.onOffRoute(lat, lon);
+      this.onOffRoute(lat, lon, { inDenseCity });
       return;
     }
 

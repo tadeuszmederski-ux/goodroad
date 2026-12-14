@@ -135,6 +135,9 @@ export class GoogleMapRenderer {
     this.lastRoadEvents = [];
     this.lastFuelStations = [];
     this.carMarker = null;
+    this.followCar = false;
+    this.userDraggedMap = false;
+    this.onFollowCarChange = null;
     this.routeBounds = null;
     this.theme = 'dark';
     this.showTraffic = true;
@@ -156,6 +159,12 @@ export class GoogleMapRenderer {
       });
       this.trafficLayer = new gmaps.TrafficLayer();
       this.infoWindow = new gmaps.InfoWindow();
+      this.map.addListener('dragstart', () => {
+        this.userDraggedMap = true;
+        if (this.followCar) {
+          this.setFollowCar(false);
+        }
+      });
     }
 
     this.setTheme(theme);
@@ -276,10 +285,19 @@ export class GoogleMapRenderer {
     if ((this.map.getZoom() || 6) < zoom) this.map.setZoom(zoom);
   }
 
-  centerOn(lat, lon, zoom = 13) {
+  setFollowCar(enabled) {
+    this.followCar = Boolean(enabled);
+    if (this.followCar) this.userDraggedMap = false;
+    if (this.onFollowCarChange) this.onFollowCarChange(this.followCar);
+  }
+
+  centerOn(lat, lon, zoom = 14) {
     if (!this.map) return;
+    this.setFollowCar(true);
     this.map.panTo({ lat, lng: lon });
-    this.map.setZoom(zoom);
+    if ((this.map.getZoom() || 6) < zoom) {
+      this.map.setZoom(zoom);
+    }
   }
 
   setRadarFrame(host, path) {
@@ -569,6 +587,7 @@ export class GoogleMapRenderer {
   }
 
   fitRoute() {
+    this.setFollowCar(false);
     if (this.map && this.routeBounds) {
       this.map.fitBounds(this.routeBounds, 46);
     }
@@ -593,6 +612,12 @@ export class GoogleMapRenderer {
       });
     } else {
       this.carMarker.setPosition({ lat, lng: lon });
+    }
+
+    // Keep vehicle locked in the exact center while zoomed in (map scrolls underneath!)
+    const currentZoom = this.map.getZoom() || 6;
+    if (this.followCar || (currentZoom >= 11 && !this.userDraggedMap)) {
+      this.map.panTo({ lat, lng: lon });
     }
   }
 

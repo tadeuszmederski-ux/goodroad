@@ -59,6 +59,64 @@ export function decodePolyline(encoded) {
   return coords;
 }
 
+function extractTrafficBottlenecks(coordinates, intervals) {
+  if (!Array.isArray(coordinates) || coordinates.length < 2 || !Array.isArray(intervals) || intervals.length === 0) {
+    return [];
+  }
+
+  // Precompute cumulative distance along coordinates
+  const cum = new Array(coordinates.length).fill(0);
+  for (let i = 1; i < coordinates.length; i++) {
+    cum[i] =
+      cum[i - 1] +
+      haversineMeters(coordinates[i - 1][0], coordinates[i - 1][1], coordinates[i][0], coordinates[i][1]);
+  }
+
+  const raw = [];
+  for (const iv of intervals) {
+    const speed = String(iv.speed || '').toUpperCase();
+    if (speed !== 'SLOW' && speed !== 'TRAFFIC_JAM') continue;
+    const sIdx = Math.max(0, Math.min(coordinates.length - 1, iv.startPolylinePointIndex ?? iv.startIndex ?? 0));
+    const eIdx = Math.max(sIdx, Math.min(coordinates.length - 1, iv.endPolylinePointIndex ?? iv.endIndex ?? sIdx));
+    const lenM = cum[eIdx] - cum[sIdx];
+    if (lenM < 250 && speed !== 'TRAFFIC_JAM') continue;
+    raw.push({ speed, sIdx, eIdx, startM: cum[sIdx], endM: cum[eIdx] });
+  }
+
+  // Merge adjacent slow/jam intervals within 900 m into single clean roadwork/bottleneck alerts
+  const merged = [];
+  for (const item of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev && item.startM - prev.endM <= 900) {
+      prev.endM = Math.max(prev.endM, item.endM);
+      prev.eIdx = Math.max(prev.eIdx, item.eIdx);
+      if (item.speed === 'TRAFFIC_JAM') prev.speed = 'TRAFFIC_JAM';
+    } else {
+      merged.push({ ...item });
+    }
+  }
+
+  return merged.map((seg, idx) => {
+    const midIdx = Math.min(coordinates.length - 1, Math.floor((seg.sIdx + seg.eIdx) / 2));
+    const [lat, lon] = coordinates[midIdx];
+    const isJam = seg.speed === 'TRAFFIC_JAM';
+    const lenKm = Math.max(0.3, (seg.endM - seg.startM) / 1000);
+    const distKm = Math.round(seg.startM / 1000);
+    return {
+      id: `gtraffic-${idx}-${distKm}`,
+      kind: 'roadwork',
+      source: 'google-traffic',
+      icon: isJam ? '⛔' : '🚧',
+      lat,
+      lon,
+      routeDistM: Math.round(seg.startM),
+      distanceKm: distKm,
+      title: isJam ? 'Korek / zwężenie (Google Live)' : 'Spowolnienie / możliwe roboty (Google)',
+      detail: `Odcinek ok. ${lenKm.toFixed(1)} km na żywo (${distKm}–${Math.round(seg.endM / 1000)} km trasy)`
+    };
+  });
+}
+
 function parseGoogleDurationSeconds(durStr) {
   if (!durStr) return 0;
   const match = String(durStr).match(/^([\d.]+)s$/);
@@ -146,7 +204,7 @@ async function fetchGoogleRoute(stops, departureMs, apiKey) {
           destination: { lat: destination.lat, lng: destination.lon },
           travelMode: window.google.maps.TravelMode?.DRIVING || 'DRIVING',
           routingPreference: routesLib?.RoutingPreference?.TRAFFIC_AWARE || 'TRAFFIC_AWARE',
-          fields: ['path', 'durationMillis', 'staticDurationMillis', 'distanceMeters', 'legs'],
+          fields: ['path', 'durationMillis', 'staticDurationMillis', 'distanceMeters', 'legs', 'speedReadingIntervals'],
           language: 'pl',
           units: window.google.maps.UnitSystem?.METRIC
         };
@@ -180,6 +238,8 @@ async function fetchGoogleRoute(stops, departureMs, apiKey) {
             distanceM: leg.distanceMeters || 0,
             durationS: Math.round((leg.durationMillis || 0) / 1000)
           }));
+          const rawIntervals = r.speedReadingIntervals || (r.legs || []).flatMap((l) => l.speedReadingIntervals || []);
+          const trafficBottlenecks = extractTrafficBottlenecks(coordinates, rawIntervals);
 
           return {
             provider: 'google',
@@ -190,6 +250,7 @@ async function fetchGoogleRoute(stops, departureMs, apiKey) {
             totalDurationS: drivingDurationS + stopDurationS,
             trafficDelayS,
             hasLiveTraffic: true,
+            trafficBottlenecks,
             legs,
             stops
           };
@@ -229,7 +290,7 @@ async function fetchGoogleRoute(stops, departureMs, apiKey) {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': apiKey,
         'X-Goog-FieldMask':
-          'routes.duration,routes.staticDuration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.duration,routes.legs.staticDuration,routes.legs.distanceMeters'
+          'routes.duration,routes.staticDuration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.travelAdvisory.speedReadingIntervals,routes.legs.duration,routes.legs.staticDuration,routes.legs.distanceMeters'
       },
       body: JSON.stringify(body)
     },
@@ -251,6 +312,10 @@ async function fetchGoogleRoute(stops, departureMs, apiKey) {
       distanceM: leg.distanceMeters || 0,
       durationS: parseGoogleDurationSeconds(leg.duration)
     }));
+    const trafficBottlenecks = extractTrafficBottlenecks(
+      coordinates,
+      r.travelAdvisory?.speedReadingIntervals || []
+    );
 
     return {
       provider: 'google',
@@ -261,6 +326,7 @@ async function fetchGoogleRoute(stops, departureMs, apiKey) {
       totalDurationS: drivingDurationS + stopDurationS,
       trafficDelayS,
       hasLiveTraffic: true,
+      trafficBottlenecks,
       legs,
       stops
     };

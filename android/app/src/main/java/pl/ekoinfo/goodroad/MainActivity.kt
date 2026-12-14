@@ -351,6 +351,15 @@ class MainActivity : AppCompatActivity() {
         fun isNativeApp(): Boolean = true
 
         @JavascriptInterface
+        fun getAppVersionName(): String {
+            return try {
+                packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4"
+            } catch (_: Exception) {
+                "1.4"
+            }
+        }
+
+        @JavascriptInterface
         fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(this@MainActivity)
 
         @JavascriptInterface
