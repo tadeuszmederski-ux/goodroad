@@ -202,7 +202,11 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        when (intent.action) {
             ACTION_STOP_DRIVE -> {
                 stopSelf()
                 return START_NOT_STICKY
@@ -214,7 +218,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                     parseRouteJson(json)
                     refreshInitialPillState()
                 }
-                return START_STICKY
+                return START_NOT_STICKY
             }
 
             else -> {
@@ -224,24 +228,24 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                     return START_NOT_STICKY
                 }
 
-                val json = intent?.getStringExtra(EXTRA_ROUTE_JSON)
+                val json = intent.getStringExtra(EXTRA_ROUTE_JSON)
                 if (!json.isNullOrBlank()) {
                     parseRouteJson(json)
                 }
 
-                val showOverlay = intent?.getBooleanExtra(EXTRA_SHOW_OVERLAY, true) ?: true
+                val showOverlay = intent.getBooleanExtra(EXTRA_SHOW_OVERLAY, true)
                 if (showOverlay && Settings.canDrawOverlays(this)) {
                     ensureOverlayCreated()
                 }
                 refreshInitialPillState()
                 startLocationUpdates()
 
-                val briefingText = intent?.getStringExtra(EXTRA_BRIEFING_TEXT)
-                val delayMs = intent?.getLongExtra(EXTRA_BRIEFING_DELAY_MS, 30_000L) ?: 30_000L
+                val briefingText = intent.getStringExtra(EXTRA_BRIEFING_TEXT)
+                val delayMs = intent.getLongExtra(EXTRA_BRIEFING_DELAY_MS, 30_000L)
                 if (!briefingText.isNullOrBlank()) {
                     scheduleBriefing(briefingText, delayMs)
                 }
-                return START_STICKY
+                return START_NOT_STICKY
             }
         }
     }
@@ -574,11 +578,11 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         val wm = windowManager ?: return
 
         val screenWidthPx = resources.displayMetrics.widthPixels
-        val maxTextWidthPx = min(dp(320), max(dp(220), screenWidthPx - dp(44)))
+        val maxTextWidthPx = min(dp(300), max(dp(200), screenWidthPx - dp(36)))
 
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(20).toFloat()
+            cornerRadius = dp(18).toFloat()
             setColor(Color.parseColor("#F00F172A"))
             setStroke(dp(2), severityBorderColor(0))
         }
@@ -587,14 +591,14 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = bg
-            setPadding(dp(14), dp(9), dp(14), dp(9))
+            setPadding(dp(11), dp(7), dp(11), dp(7))
             elevation = dp(8).toFloat()
         }
 
-        // Clean, crisp 2-line floating pill (ONLY upcoming weather + fuel station, zero middle text!)
+        // Clean, compact 2-line floating pill (ONLY upcoming weather + fuel station, slightly smaller so text always fits!)
         val titleTv = TextView(this).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
             maxWidth = maxTextWidthPx
@@ -604,7 +608,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
 
         val fuelTv = TextView(this).apply {
             setTextColor(Color.parseColor("#38BDF8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
             maxWidth = maxTextWidthPx
@@ -614,7 +618,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(3)
+                topMargin = dp(2)
             }
         }
 
@@ -766,16 +770,17 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             val wm = windowManager
             if (view != null) {
                 view.visibility = if (isAppInForeground) View.GONE else View.VISIBLE
-                // Explicitly measure exact required width & height so Android WindowManager NEVER clips text!
-                val maxPillW = max(dp(200), resources.displayMetrics.widthPixels - dp(24))
+                // Explicitly measure exact required width & height (+6dp safety padding for emoji widths) so text NEVER clips!
+                val maxPillW = max(dp(200), resources.displayMetrics.widthPixels - dp(20))
                 view.measure(
                     View.MeasureSpec.makeMeasureSpec(maxPillW, View.MeasureSpec.AT_MOST),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
                 )
                 if (wm != null && params != null) {
-                    params.width = view.measuredWidth
+                    val targetW = min(maxPillW, view.measuredWidth + dp(6))
+                    params.width = targetW
                     params.height = view.measuredHeight
-                    val maxX = max(dp(6), resources.displayMetrics.widthPixels - view.measuredWidth - dp(6))
+                    val maxX = max(dp(6), resources.displayMetrics.widthPixels - targetW - dp(6))
                     params.x = params.x.coerceIn(dp(6), maxX)
                     try {
                         wm.updateViewLayout(view, params)
@@ -846,22 +851,21 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         abandonFocusRunnable?.let { mainHandler.removeCallbacks(it) }
         abandonFocusRunnable = null
         val am = audioManager ?: return
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-        // AUDIOFOCUS_GAIN_TRANSIENT cleanly ducks/pauses music and yields competing nav voice prompts
-        // so GoodRoad announcements are never drowned out over Bluetooth / car speakers!
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            .setAudioAttributes(attrs)
-            .setAcceptsDelayedFocusGain(false)
-            .setWillPauseWhenDucked(true)
-            .build()
-        audioFocusRequest = req
         try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            // AUDIOFOCUS_GAIN_TRANSIENT cleanly ducks/pauses music and yields competing nav voice prompts
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .setOnAudioFocusChangeListener { /* handled via utterance lifecycle */ }
+                .build()
+            audioFocusRequest = req
             am.requestAudioFocus(req)
-        } catch (_: Exception) {
-            // ignore
+        } catch (_: Throwable) {
+            // Never crash on audio focus edge cases
         }
     }
 
@@ -893,11 +897,15 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         requestAudioFocus()
         // Wait 200 ms after grabbing transient focus so car Bluetooth / music ducks BEFORE the first word
         val speakTask = Runnable {
-            val params = Bundle().apply {
-                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            try {
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                }
+                val utteranceId = "goodroad_${UUID.randomUUID()}"
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+            } catch (_: Throwable) {
+                abandonAudioFocus()
             }
-            val utteranceId = "goodroad_${UUID.randomUUID()}"
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
         }
         pendingSpeakRunnable = speakTask
         mainHandler.postDelayed(speakTask, 200L)
