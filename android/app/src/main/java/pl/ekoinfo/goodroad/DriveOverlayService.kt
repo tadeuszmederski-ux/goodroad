@@ -503,9 +503,9 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             ?: checkpoints.lastOrNull()
 
         if (aheadHazard != null) {
-            val distTxt = if (aheadHazard.distanceKm <= 2) "Wkrótce" else "Za ${aheadHazard.distanceKm} km"
+            val distTxt = if (aheadHazard.distanceKm <= 1) "1 km" else "${aheadHazard.distanceKm} km"
             val tag = aheadHazard.alertShort.ifBlank { shortWeatherCondition(aheadHazard.weatherText) }
-            val title = "${aheadHazard.icon} $distTxt: $tag • ${aheadHazard.tempC}°C"
+            val title = "${aheadHazard.icon} $distTxt • ${aheadHazard.tempC}°C • $tag"
             val sub = buildString {
                 append(aheadHazard.placeName)
                 if (aheadHazard.etaText.isNotBlank()) append(" • ${aheadHazard.etaText}")
@@ -515,9 +515,9 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             updateOverlayUi(title, sub, fuelText, aheadHazard.severity)
             updateNotification("$title ($sub)")
         } else if (aheadCp != null) {
-            val distTxt = if (aheadCp.distanceKm <= 2) "Przed Tobą" else "Za ${aheadCp.distanceKm} km"
+            val distTxt = if (aheadCp.distanceKm <= 1) "1 km" else "${aheadCp.distanceKm} km"
             val cond = shortWeatherCondition(aheadCp.weatherText)
-            val title = "${aheadCp.weatherIcon} $distTxt: ${aheadCp.tempC}°C • $cond"
+            val title = "${aheadCp.weatherIcon} $distTxt • ${aheadCp.tempC}°C • $cond"
             val sub = buildString {
                 append(aheadCp.placeName)
                 if (aheadCp.etaText.isNotBlank()) append(" • ${aheadCp.etaText}")
@@ -548,54 +548,48 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         }
     }
 
+    private var currentSeverity: Int = 0
+
     private fun ensureOverlayCreated() {
         if (overlayView != null) return
         val wm = windowManager ?: return
 
+        val screenWidthPx = resources.displayMetrics.widthPixels
+        val maxTextWidthPx = min(dp(320), max(dp(220), screenWidthPx - dp(44)))
+
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(24).toFloat()
+            cornerRadius = dp(20).toFloat()
             setColor(Color.parseColor("#F00F172A"))
             setStroke(dp(2), severityBorderColor(0))
         }
         pillBackground = bg
 
         val container = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             background = bg
-            setPadding(dp(14), dp(9), dp(9), dp(9))
+            setPadding(dp(14), dp(9), dp(14), dp(9))
             elevation = dp(8).toFloat()
         }
 
-        val textCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(10)
-            }
-        }
-
-        // Larger, easier-to-read driver font sizes (15sp / 12sp / 13sp)
+        // Larger, crisp, unclipped driver font sizes (15sp / 12sp / 13sp) using 100% of pill width
         val titleTv = TextView(this).apply {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
-            maxWidth = dp(285)
+            maxWidth = maxTextWidthPx
             ellipsize = TextUtils.TruncateAt.END
-            text = "⛅ GoodRoad"
+            text = "⛅ GoodRoad • Pogoda przed autem"
         }
 
         val subTv = TextView(this).apply {
             setTextColor(Color.parseColor("#CBD5E1"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             maxLines = 1
-            maxWidth = dp(285)
+            maxWidth = maxTextWidthPx
             ellipsize = TextUtils.TruncateAt.END
-            text = "Pogoda przed autem • dotknij: głos"
+            text = "Dotknij: głos • Przesuń do krawędzi: zamknij"
         }
 
         val fuelTv = TextView(this).apply {
@@ -603,7 +597,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
-            maxWidth = dp(285)
+            maxWidth = maxTextWidthPx
             ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -614,36 +608,17 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             }
         }
 
-        textCol.addView(titleTv)
-        textCol.addView(subTv)
-        textCol.addView(fuelTv)
-
-        val closeBg = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#33FFFFFF"))
-        }
-
-        val closeBtn = TextView(this).apply {
-            text = "✕"
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            background = closeBg
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
-            setOnClickListener {
-                stopSelf()
-            }
-        }
-
-        container.addView(textCol)
-        container.addView(closeBtn)
+        container.addView(titleTv)
+        container.addView(subTv)
+        container.addView(fuelTv)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -652,14 +627,18 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         }
 
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val dismissThresholdPx = dp(42)
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
         var isDragging = false
+        var inDismissEdge = false
         var downTimeMs = 0L
 
-        textCol.setOnTouchListener { _, event ->
+        container.setOnTouchListener { _, event ->
+            val metrics = resources.displayMetrics
+            val pillW = max(container.width, dp(160))
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -667,6 +646,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isDragging = false
+                    inDismissEdge = false
                     downTimeMs = System.currentTimeMillis()
                     true
                 }
@@ -678,9 +658,20 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                         isDragging = true
                     }
                     if (isDragging) {
-                        val metrics = resources.displayMetrics
-                        params.x = (initialX + dx).coerceIn(0, max(0, metrics.widthPixels - dp(80)))
-                        params.y = (initialY + dy).coerceIn(dp(24), max(dp(24), metrics.heightPixels - dp(80)))
+                        val nextX = initialX + dx
+                        val nextY = (initialY + dy).coerceIn(dp(24), max(dp(24), metrics.heightPixels - dp(90)))
+                        params.x = nextX
+                        params.y = nextY
+
+                        val nearLeftEdge = nextX <= -dismissThresholdPx
+                        val nearRightEdge = (nextX + pillW) >= (metrics.widthPixels + dismissThresholdPx)
+                        inDismissEdge = nearLeftEdge || nearRightEdge
+
+                        container.alpha = if (inDismissEdge) 0.45f else 1.0f
+                        pillBackground?.setStroke(
+                            dp(2),
+                            if (inDismissEdge) Color.parseColor("#EF4444") else severityBorderColor(currentSeverity)
+                        )
                         try {
                             wm.updateViewLayout(container, params)
                         } catch (_: Exception) {
@@ -690,8 +681,23 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                     true
                 }
 
-                MotionEvent.ACTION_UP -> {
-                    if (!isDragging) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isDragging) {
+                        if (inDismissEdge) {
+                            stopSelf()
+                        } else {
+                            // Snap cleanly inside screen bounds so entire text remains readable
+                            container.alpha = 1.0f
+                            pillBackground?.setStroke(dp(2), severityBorderColor(currentSeverity))
+                            val maxX = max(dp(6), metrics.widthPixels - pillW - dp(6))
+                            params.x = params.x.coerceIn(dp(6), maxX)
+                            try {
+                                wm.updateViewLayout(container, params)
+                            } catch (_: Exception) {
+                                // ignore
+                            }
+                        }
+                    } else if (event.action == MotionEvent.ACTION_UP) {
                         val pressDuration = System.currentTimeMillis() - downTimeMs
                         if (pressDuration >= 500L) {
                             openGoodRoadActivity()
@@ -737,6 +743,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     }
 
     private fun updateOverlayUi(title: String, subtitle: String, fuelLine: String?, severity: Int) {
+        currentSeverity = severity
         mainHandler.post {
             pillTitleView?.text = title
             pillSubView?.text = subtitle
@@ -747,7 +754,21 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                 pillFuelView?.visibility = View.GONE
             }
             pillBackground?.setStroke(dp(2), severityBorderColor(severity))
-            overlayView?.visibility = if (isAppInForeground) View.GONE else View.VISIBLE
+            val view = overlayView
+            val params = overlayParams
+            val wm = windowManager
+            if (view != null) {
+                view.visibility = if (isAppInForeground) View.GONE else View.VISIBLE
+                view.requestLayout()
+                // Force WindowManager to re-measure WRAP_CONTENT width so longer text is NEVER clipped!
+                if (wm != null && params != null) {
+                    try {
+                        wm.updateViewLayout(view, params)
+                    } catch (_: Exception) {
+                        // ignore
+                    }
+                }
+            }
         }
     }
 
@@ -1034,7 +1055,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             Location.distanceBetween(location.latitude, location.longitude, upcomingHazard.lat, upcomingHazard.lon, distBuf)
             val distKm = max(1, (distBuf[0] / 1000f).roundToInt())
             val tag = upcomingHazard.alertShort.ifBlank { shortWeatherCondition(upcomingHazard.weatherText) }
-            val title = "${upcomingHazard.icon} Za $distKm km: $tag • ${upcomingHazard.tempC}°C"
+            val title = "${upcomingHazard.icon} $distKm km • ${upcomingHazard.tempC}°C • $tag"
             val sub = buildString {
                 if (workHint.isNotBlank()) {
                     append(workHint)
@@ -1061,7 +1082,7 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             Location.distanceBetween(location.latitude, location.longitude, aheadCp.lat, aheadCp.lon, distBuf)
             val distAheadKm = max(1, (distBuf[0] / 1000f).roundToInt())
             val cond = shortWeatherCondition(aheadCp.weatherText)
-            val title = "${aheadCp.weatherIcon} Za $distAheadKm km: ${aheadCp.tempC}°C • $cond"
+            val title = "${aheadCp.weatherIcon} $distAheadKm km • ${aheadCp.tempC}°C • $cond"
             val sub = buildString {
                 if (workHint.isNotBlank()) {
                     append(workHint)

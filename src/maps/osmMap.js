@@ -1,6 +1,6 @@
 // OpenStreetMap / Leaflet Map Renderer with hazard-colored route segments & weather pill markers
 
-import { SEVERITY_COLORS, describeRelativeWind, formatClock, windDirLabel } from '../config.js';
+import { SEVERITY_COLORS, describeRelativeWind, formatClock, selectAdaptiveMapPointIndices, windDirLabel } from '../config.js';
 
 const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
@@ -307,8 +307,10 @@ export class OsmMapRenderer {
       }).addTo(this.routeGroup);
     }
 
-    // Interactive weather pill markers
-    this.markers = evaluatedPoints.map((pt, idx) => {
+    // Adaptive weather pill markers (clean on short/steady trips, detailed when weather is dynamic!)
+    const visibleIndices = selectAdaptiveMapPointIndices(evaluatedPoints);
+    this.markers = visibleIndices.map((idx) => {
+      const pt = evaluatedPoints[idx];
       const detailHtml = buildMarkerDetailHtml(pt);
       const windHtml = buildMarkerWindHtml(pt, this.showWind);
       const html = `
@@ -333,6 +335,7 @@ export class OsmMapRenderer {
         .bindPopup(buildPopupHtml(pt), { offset: [0, -14] })
         .addTo(this.routeGroup);
 
+      marker._pointIdx = idx;
       marker.on('click', () => {
         this.highlightMarker(idx);
         if (this.onSelectPoint) this.onSelectPoint(idx);
@@ -346,21 +349,28 @@ export class OsmMapRenderer {
   }
 
   highlightMarker(index) {
-    this.markers.forEach((m, i) => {
+    this.markers.forEach((m) => {
       const el = m.getElement()?.querySelector('.gr-marker');
-      if (el) el.classList.toggle('selected', i === index);
+      if (el) el.classList.toggle('selected', m._pointIdx === index);
     });
   }
 
   focusPoint(index) {
-    const marker = this.markers[index];
-    if (!marker || !this.map) return;
+    if (!this.map) return;
+    const pt = this.lastPoints?.[index];
+    if (!pt) return;
     this.highlightMarker(index);
-    this.map.flyTo(marker.getLatLng(), Math.max(this.map.getZoom(), 9), { duration: 0.55 });
-    marker.openPopup();
+    const marker = this.markers.find((m) => m._pointIdx === index);
+    this.map.flyTo([pt.lat, pt.lon], Math.max(this.map.getZoom(), 9), { duration: 0.55 });
+    if (marker) {
+      marker.openPopup();
+    } else {
+      L.popup({ offset: [0, -10] }).setLatLng([pt.lat, pt.lon]).setContent(buildPopupHtml(pt)).openOn(this.map);
+    }
   }
 
   fitRoute() {
+    this.userDraggedMap = true;
     this.setFollowCar(false);
     if (this.map && this.routeBounds) {
       this.map.fitBounds(this.routeBounds, { padding: [46, 46] });

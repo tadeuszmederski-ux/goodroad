@@ -1,6 +1,6 @@
 // GoodRoad by eko-info — configuration, presets, WMO weather codes (PL), and settings persistence
 
-export const APP_VERSION = '1.4';
+export const APP_VERSION = '1.4.1';
 const STORAGE_KEY = 'goodroad_settings_v1';
 const HISTORY_KEY = 'goodroad_place_history_v1';
 const LAST_ROUTE_KEY = 'goodroad_last_route_v1';
@@ -187,6 +187,86 @@ export function formatDistance(meters) {
 export function formatClock(ms) {
   const d = new Date(ms);
   return d.toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
+}
+
+/**
+ * Adaptively pick which evaluated checkpoints should display weather pills on the map:
+ * - Short trips (<= 25 km): minimal (Start + End, or just End if ultra-short with identical weather)
+ * - Long trips:
+ *   * Dynamic / changing weather (hazard, precip, WMO icon, >=3°C temp or >=15 km/h wind shift) -> every ~22 km (12 km for danger)
+ *   * Mildly changing weather (2°C or >=10 km/h gust shift) -> every ~65 km
+ *   * Nearly constant weather (<=1°C, same conditions) -> every ~135 km
+ */
+export function selectAdaptiveMapPointIndices(points) {
+  if (!Array.isArray(points) || points.length === 0) return [];
+  if (points.length <= 2) {
+    // Even on ultra-short (< 10 km) trips with virtually identical weather, avoid overlapping start+end pills
+    if (points.length === 2) {
+      const a = points[0];
+      const b = points[1];
+      const distKm = ((b.distanceM || 0) - (a.distanceM || 0)) / 1000;
+      const sameWeather =
+        Math.abs(Math.round(a.weather.temp) - Math.round(b.weather.temp)) <= 1 &&
+        a.hazard.severity === b.hazard.severity &&
+        a.hazard.wmo.icon === b.hazard.wmo.icon;
+      if (distKm < 10 && sameWeather) {
+        return [1]; // single crisp pill at destination (upcoming condition)
+      }
+    }
+    return points.map((_, i) => i);
+  }
+
+  const lastIdx = points.length - 1;
+  const totalKm = (points[lastIdx].distanceM || 0) / 1000;
+  const kept = [0];
+  let lastKept = points[0];
+
+  for (let i = 1; i < lastIdx; i++) {
+    const pt = points[i];
+    const distFromPrevKm = ((pt.distanceM || 0) - (lastKept.distanceM || 0)) / 1000;
+    const distToEndKm = ((points[lastIdx].distanceM || 0) - (pt.distanceM || 0)) / 1000;
+
+    // Always keep explicit user waypoints (e.g. added gas stations / stops)
+    if (pt.kind === 'waypoint') {
+      kept.push(i);
+      lastKept = pt;
+      continue;
+    }
+
+    // Never crowd right next to the destination pin
+    if (distToEndKm < Math.min(18, totalKm * 0.16)) {
+      continue;
+    }
+
+    const sevChanged =
+      pt.hazard.severity !== lastKept.hazard.severity ||
+      (pt.hazard.alerts[0]?.code || '') !== (lastKept.hazard.alerts[0]?.code || '');
+    const precipChanged =
+      (pt.weather.precipitation >= 0.4) !== (lastKept.weather.precipitation >= 0.4) ||
+      Math.abs((pt.weather.precipitation || 0) - (lastKept.weather.precipitation || 0)) >= 1.2;
+    const wmoChanged = pt.hazard.wmo.icon !== lastKept.hazard.wmo.icon;
+    const tempDiff = Math.abs(Math.round(pt.weather.temp) - Math.round(lastKept.weather.temp));
+    const gustDiff = Math.abs(Math.round(pt.weather.windGusts || 0) - Math.round(lastKept.weather.windGusts || 0));
+
+    let minSpacingKm;
+    if (pt.hazard.severity >= 2 && sevChanged) {
+      minSpacingKm = 12; // dangerous weather transition
+    } else if (sevChanged || precipChanged || wmoChanged || tempDiff >= 3 || gustDiff >= 15) {
+      minSpacingKm = 22; // dynamic / changing weather
+    } else if (tempDiff >= 2 || gustDiff >= 10) {
+      minSpacingKm = 65; // mildly changing weather
+    } else {
+      minSpacingKm = 135; // nearly unchanging weather -> very clean map
+    }
+
+    if (distFromPrevKm >= minSpacingKm) {
+      kept.push(i);
+      lastKept = pt;
+    }
+  }
+
+  kept.push(lastIdx);
+  return kept;
 }
 
 export function formatDayClock(ms) {

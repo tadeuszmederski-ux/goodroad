@@ -480,10 +480,20 @@ export function sampleRouteCheckpoints(route) {
     return Math.round(drivingS + stopS);
   };
 
-  // Decide target number of checkpoints based on trip duration (6 to 14 points)
-  const durationMin = route.drivingDurationS / 60;
-  let targetSegments = Math.round(durationMin / 32);
-  targetSegments = Math.max(4, Math.min(13, targetSegments));
+  // Decide target number of checkpoints based on trip distance & duration (avoid clutter on short trips!)
+  const totalKm = (route.totalDistanceM || polyTotalDist) / 1000;
+  let targetSegments;
+  if (totalKm <= 25) {
+    // Very short trip: Start + Destination only (plus any explicit user waypoints)
+    targetSegments = 1;
+  } else if (totalKm <= 65) {
+    // Short trip: Start + Midpoint + Destination
+    targetSegments = 2;
+  } else {
+    const durationMin = route.drivingDurationS / 60;
+    targetSegments = Math.round(durationMin / 32);
+    targetSegments = Math.max(4, Math.min(13, targetSegments));
+  }
   const stepDist = polyTotalDist / targetSegments;
 
   const pickedIndices = new Set([0, coords.length - 1]);

@@ -1,6 +1,6 @@
 // Google Maps Platform Renderer with Native Live TrafficLayer + Hazard-Colored Route & Weather Markers
 
-import { SEVERITY_COLORS, describeRelativeWind, formatClock, windDirLabel } from '../config.js';
+import { SEVERITY_COLORS, describeRelativeWind, formatClock, selectAdaptiveMapPointIndices, windDirLabel } from '../config.js';
 
 const DARK_MAP_STYLES = [
   { elementType: 'geometry', stylers: [{ color: '#111827' }] },
@@ -534,8 +534,10 @@ export class GoogleMapRenderer {
       );
     }
 
-    // Rich Weather Pill Overlays (always visible in every mode!)
-    this.overlays = evaluatedPoints.map((pt, idx) => {
+    // Adaptive Weather Pill Overlays (clean on short/steady routes, detailed when weather is dynamic!)
+    const visibleIndices = selectAdaptiveMapPointIndices(evaluatedPoints);
+    this.overlays = visibleIndices.map((idx) => {
+      const pt = evaluatedPoints[idx];
       const detailHtml = buildMarkerDetailHtml(pt);
       const windHtml = buildMarkerWindHtml(pt, this.showWind);
       const html = `
@@ -553,6 +555,7 @@ export class GoogleMapRenderer {
         if (this.onSelectPoint) this.onSelectPoint(idx);
       });
       ov._pointData = pt;
+      ov._pointIdx = idx;
       return ov;
     });
 
@@ -570,16 +573,16 @@ export class GoogleMapRenderer {
   }
 
   highlightMarker(index) {
-    this.overlays.forEach((ov, i) => {
+    this.overlays.forEach((ov) => {
       const el = ov.div?.querySelector('.gr-marker');
-      if (el) el.classList.toggle('selected', i === index);
+      if (el) el.classList.toggle('selected', ov._pointIdx === index);
     });
   }
 
   focusPoint(index) {
-    const ov = this.overlays[index];
-    if (!ov || !this.map) return;
-    const pt = ov._pointData;
+    if (!this.map) return;
+    const pt = this.lastPoints?.[index];
+    if (!pt) return;
     this.highlightMarker(index);
     this.map.panTo({ lat: pt.lat, lng: pt.lon });
     if ((this.map.getZoom() || 6) < 9) this.map.setZoom(9);
@@ -587,6 +590,7 @@ export class GoogleMapRenderer {
   }
 
   fitRoute() {
+    this.userDraggedMap = true;
     this.setFollowCar(false);
     if (this.map && this.routeBounds) {
       this.map.fitBounds(this.routeBounds, 46);

@@ -20,7 +20,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 
-  <link rel="stylesheet" href="./styles.css?v=41" />
+  <link rel="stylesheet" href="./styles.css?v=44" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -29,7 +29,7 @@
       <div class="brand">
         <img src="./icons/icon.svg" alt="GoodRoad" class="brand-logo" />
         <div class="brand-text">
-          <span class="brand-name">GoodRoad <span class="brand-by">by eko-info</span> <span class="brand-ver">v1.4</span></span>
+          <span class="brand-name">GoodRoad <span class="brand-by">by eko-info</span> <span class="brand-ver">v1.4.1</span></span>
           <span class="brand-sub">Pogoda na trasie</span>
         </div>
       </div>
@@ -348,15 +348,16 @@
 
         <!-- View & GPS Controls (Bottom-Right: Right under thumb like Google Maps!) -->
         <div class="map-nav-stack">
-          <button id="fitRouteBtn" class="map-fab map-fab-lg hidden" title="Pokaż całą trasę" aria-label="Cała trasa">
-            🎯
-          </button>
-          <button id="centerMeBtn" class="map-fab map-fab-lg" title="Śledź auto na środku mapy (tryb jazdy)" aria-label="Centruj i śledź pojazd">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M5 20 C 5 14, 15 15, 15 10 C 15 6, 9 7, 10 3" stroke="currentColor" stroke-width="4.2" opacity="0.28" />
-              <path d="M5 20 C 5 14, 15 15, 15 10 C 15 6, 9 7, 10 3" stroke="currentColor" stroke-width="2" stroke-dasharray="2.5 2.5" />
-              <circle cx="13.5" cy="12" r="2.7" fill="#38bdf8" stroke="#ffffff" stroke-width="1.3" />
+          <button id="fitRouteBtn" class="map-fab map-fab-lg hidden" title="Pokaż całą trasę (cały odcinek)" aria-label="Cała trasa">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 19 C 5 13.5, 16 14.5, 16 9.5 C 16 5.5, 9.5 6.5, 10.5 3.5" stroke="currentColor" stroke-width="5" opacity="0.28" />
+              <path d="M5 19 C 5 13.5, 16 14.5, 16 9.5 C 16 5.5, 9.5 6.5, 10.5 3.5" stroke="currentColor" stroke-width="2" stroke-dasharray="2.6 2.4" />
+              <circle cx="5" cy="19" r="2.1" fill="#22c55e" stroke="none" />
+              <circle cx="10.5" cy="3.5" r="2.1" fill="#ef4444" stroke="none" />
             </svg>
+          </button>
+          <button id="centerMeBtn" class="map-fab map-fab-lg" title="Centruj i śledź pojazd w przybliżeniu" aria-label="Centruj na GPS">
+            📍
           </button>
         </div>
 
@@ -532,7 +533,7 @@
       </div>
 
       <div class="modal-footer">
-        <span class="modal-version">GoodRoad by eko-info • v1.4</span>
+        <span class="modal-version">GoodRoad by eko-info • v1.4.1</span>
         <div class="modal-footer-btns">
           <button id="clearKeyBtn" class="secondary-btn">Usuń klucz</button>
           <button id="saveSettingsBtn" class="primary-btn">Zapisz ustawienia</button>
@@ -541,6 +542,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=41"></script>
+  <script type="module" src="./src/main.js?v=44"></script>
 </body>
 </html>
