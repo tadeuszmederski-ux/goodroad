@@ -26,6 +26,8 @@ export function evaluatePointHazards(weather, bearingDeg = 0) {
 
   const {
     temp,
+    surfaceTemp,
+    dewPoint,
     precipitation,
     rain,
     snowfall,
@@ -38,15 +40,17 @@ export function evaluatePointHazards(weather, bearingDeg = 0) {
     isDay
   } = weather;
 
-  // 1. Freezing rain / Black ice (Gołoledź)
+  // 1. Freezing rain / Black ice (Gołoledź — checks BOTH air temp AND actual road/surface temperature!)
   const isFreezingCode = [56, 57, 66, 67].includes(weatherCode);
+  const surfT = typeof surfaceTemp === 'number' ? surfaceTemp : temp;
+  const nearDewPoint = typeof dewPoint === 'number' && temp - dewPoint <= 1.3;
   if (isFreezingCode) {
     pushAlert(
       3,
       'black_ice',
       '🧊',
       'Marznący deszcz — gołoledź!',
-      `Bardzo śliska nawierzchnia (${temp.toFixed(1)}°C). Zdecydowanie zmniejsz prędkość.`
+      `Bardzo śliska nawierzchnia (powietrze ${temp.toFixed(1)}°C, grunt ${surfT.toFixed(1)}°C). Zmniejsz prędkość.`
     );
   } else if (temp <= 1.5 && temp >= -4 && (precipitation >= 0.1 || (humidity >= 92 && temp <= 0.5))) {
     const sev = temp <= 0.5 && precipitation >= 0.2 ? 3 : 2;
@@ -55,7 +59,15 @@ export function evaluatePointHazards(weather, bearingDeg = 0) {
       'black_ice',
       '🧊',
       'Ryzyko gołoledzi (czarny lód)',
-      `Temperatura ${temp.toFixed(1)}°C przy wilgoci/opadach — uważaj na mostach i wiaduktach.`
+      `Powietrze ${temp.toFixed(1)}°C, nawierzchnia ${surfT.toFixed(1)}°C — uważaj na mostach i wiaduktach.`
+    );
+  } else if (surfT <= 0.0 && temp <= 3.0 && (precipitation >= 0.05 || humidity >= 90 || nearDewPoint)) {
+    pushAlert(
+      2,
+      'black_ice',
+      '🧊',
+      'Przymrozek przy gruncie — ślisko',
+      `Temp. przy gruncie ${surfT.toFixed(1)}°C (powietrze ${temp.toFixed(1)}°C) — możliwe oblodzenie jezdni.`
     );
   }
 

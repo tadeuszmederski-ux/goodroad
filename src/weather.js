@@ -6,6 +6,8 @@ import { formatClock, formatDayClock } from './config.js';
 const HOURLY_FIELDS = [
   'temperature_2m',
   'apparent_temperature',
+  'soil_temperature_0cm',
+  'dew_point_2m',
   'precipitation',
   'rain',
   'snowfall',
@@ -96,6 +98,8 @@ function sampleHourlyAt(hourly, targetUnixS) {
   return {
     temp: lerp(a.temp, b.temp),
     apparentTemp: lerp(a.apparentTemp, b.apparentTemp),
+    surfaceTemp: lerp(a.surfaceTemp, b.surfaceTemp),
+    dewPoint: lerp(a.dewPoint, b.dewPoint),
     precipitation: lerp(a.precipitation, b.precipitation),
     rain: lerp(a.rain, b.rain),
     snowfall: lerp(a.snowfall, b.snowfall),
@@ -114,9 +118,12 @@ function sampleHourlyAt(hourly, targetUnixS) {
 }
 
 function readAtIndex(h, i) {
+  const t = h.temperature_2m?.[i] ?? 0;
   return {
-    temp: h.temperature_2m?.[i] ?? 0,
-    apparentTemp: h.apparent_temperature?.[i] ?? 0,
+    temp: t,
+    apparentTemp: h.apparent_temperature?.[i] ?? t,
+    surfaceTemp: h.soil_temperature_0cm?.[i] ?? t,
+    dewPoint: h.dew_point_2m?.[i] ?? (t - 4),
     precipitation: h.precipitation?.[i] ?? 0,
     rain: h.rain?.[i] ?? 0,
     snowfall: h.snowfall?.[i] ?? 0,
@@ -134,20 +141,52 @@ function readAtIndex(h, i) {
 /**
  * Evaluate the entire route at a given departure timestamp (ms) using cached weather series.
  */
-export function evaluateRouteAtDeparture(checkpoints, weatherSeries, departureMs) {
+export function evaluateRouteAtDeparture(checkpoints, weatherSeries, departureMs, imgwWarnings = []) {
   const evaluatedPoints = checkpoints.map((cp, idx) => {
     const etaMs = departureMs + cp.offsetS * 1000;
-    const weather = sampleHourlyAt(weatherSeries[idx].hourly, Math.floor(etaMs / 1000));
+    const series = weatherSeries[idx];
+    const weather = sampleHourlyAt(series.hourly, Math.floor(etaMs / 1000));
     const hazard = evaluatePointHazards(weather, cp.bearing);
+    const elevationM = typeof series.elevation === 'number' ? Math.round(series.elevation) : null;
     return {
       ...cp,
       etaMs,
+      elevationM,
       weather,
       hazard
     };
   });
 
   const summary = summarizeRouteEvaluation(evaluatedPoints);
+
+  // Merge official external IMGW-PIB warnings matching route voivodeships & passage ETA
+  if (Array.isArray(imgwWarnings) && imgwWarnings.length > 0) {
+    for (const iw of imgwWarnings) {
+      summary.warnings.unshift(iw);
+      if (iw.severity > summary.maxSeverity) {
+        summary.maxSeverity = iw.severity;
+      }
+      // Adjust safety score gently to reflect official IMGW-PIB alert level
+      const cap = iw.severity >= 3 ? 25 : iw.severity === 2 ? 50 : 75;
+      if (summary.score > cap) summary.score = cap;
+      // Also attach to the affected route checkpoint so map & floating pill reflect it!
+      const targetPt = evaluatedPoints[iw.pointIndex];
+      if (targetPt && iw.severity > targetPt.hazard.severity) {
+        targetPt.hazard.severity = iw.severity;
+        targetPt.hazard.alerts.unshift({
+          severity: iw.severity,
+          code: 'imgw_alert',
+          icon: iw.icon,
+          title: iw.title,
+          detail: iw.detail
+        });
+      }
+    }
+    if (summary.warnings.length > 0 && summary.headline.includes('Dobre warunki')) {
+      summary.headline = `${summary.warnings[0].icon} ${summary.warnings[0].title}`;
+    }
+  }
+
   return { departureMs, points: evaluatedPoints, summary };
 }
 

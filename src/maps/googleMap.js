@@ -589,10 +589,38 @@ export class GoogleMapRenderer {
     this.openPointInfo(pt);
   }
 
-  fitRoute() {
+  fitRoute(carPos = null) {
     this.userDraggedMap = true;
     this.setFollowCar(false);
-    if (this.map && this.routeBounds) {
+    if (!this.map) return;
+
+    // When driving, frame strictly the REMAINING route from current vehicle position to destination!
+    const coords = this.lastRoute?.coordinates;
+    if (carPos && typeof carPos.lat === 'number' && Array.isArray(coords) && coords.length >= 2 && window.google?.maps) {
+      let bestIdx = 0;
+      let bestD2 = Infinity;
+      for (let i = 0; i < coords.length; i++) {
+        const dLat = coords[i][0] - carPos.lat;
+        const dLon = (coords[i][1] - carPos.lon) * 0.65;
+        const d2 = dLat * dLat + dLon * dLon;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestIdx = i;
+        }
+      }
+      if (bestD2 < 0.04 && bestIdx < coords.length - 1) {
+        const gmaps = window.google.maps;
+        const remBounds = new gmaps.LatLngBounds();
+        remBounds.extend({ lat: carPos.lat, lng: carPos.lon });
+        for (let i = bestIdx; i < coords.length; i++) {
+          remBounds.extend({ lat: coords[i][0], lng: coords[i][1] });
+        }
+        this.map.fitBounds(remBounds, 46);
+        return;
+      }
+    }
+
+    if (this.routeBounds) {
       this.map.fitBounds(this.routeBounds, 46);
     }
   }

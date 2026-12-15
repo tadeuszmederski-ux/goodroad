@@ -1,4 +1,4 @@
-const CACHE_NAME = 'goodroad-shell-v47';
+const CACHE_NAME = 'goodroad-shell-v48';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -13,6 +13,7 @@ const SHELL_ASSETS = [
   './src/geocoding.js',
   './src/routing.js',
   './src/roadEvents.js',
+  './src/externalWarnings.js',
   './src/weather.js',
   './src/hazards.js',
   './src/maps/osmMap.js',

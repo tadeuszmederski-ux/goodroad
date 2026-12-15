@@ -1,6 +1,6 @@
 // GoodRoad by eko-info — configuration, presets, WMO weather codes (PL), and settings persistence
 
-export const APP_VERSION = '1.4.3';
+export const APP_VERSION = '1.5';
 const STORAGE_KEY = 'goodroad_settings_v1';
 const HISTORY_KEY = 'goodroad_place_history_v1';
 const LAST_ROUTE_KEY = 'goodroad_last_route_v1';

@@ -145,12 +145,24 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         // Hide the floating pill while GoodRoad itself is on screen
         DriveOverlayService.setAppInForeground(true)
-        // Notify web UI if user just returned from granting "Display over other apps" permission
         if (::webView.isInitialized) {
             webView.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('goodroad-android-resume'));",
                 null
             )
+            // If DriveOverlayService detected an off-route change in background, sync the new route onto GoodRoad's map!
+            val reroute = DriveOverlayService.consumePendingReroute()
+            if (reroute != null) {
+                webView.evaluateJavascript(
+                    String.format(
+                        java.util.Locale.US,
+                        "window.dispatchEvent(new CustomEvent('goodroad-reroute-from', { detail: { lat: %.6f, lon: %.6f } }));",
+                        reroute.first,
+                        reroute.second
+                    ),
+                    null
+                )
+            }
         }
     }
 

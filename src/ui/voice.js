@@ -197,8 +197,11 @@ export class LiveDriveController {
     this.announcedKeys = new Set();
     this.evaluatedPoints = [];
     this.roadEvents = [];
-    this.routeSamples = [];
+    this.fuelStations = [];
+    this.routeSamples = []; // [{ lat, lon, distM }]
+    this.totalRouteDistM = 0;
     this.lastPos = null;
+    this.lastAltM = null;
     this.lastRerouteMs = 0;
     this.rerouting = false;
     this.recentSpeeds = [];
@@ -240,17 +243,36 @@ export class LiveDriveController {
     return false;
   }
 
-  setRoutePoints(points, routeCoords = null) {
+  setRoutePoints(points, routeCoords = null, totalDistanceM = null) {
     this.evaluatedPoints = points || [];
     this.announcedKeys.clear();
     this.lastAdaptiveVoice = null;
+
     if (Array.isArray(routeCoords) && routeCoords.length >= 2) {
-      // Downsample route polyline (~every 8th point) for fast off-route distance check
+      // Build dense samples with exact cumulative road distance along routeCoords
       const step = Math.max(1, Math.floor(routeCoords.length / 260));
-      this.routeSamples = routeCoords.filter((_, i) => i % step === 0 || i === routeCoords.length - 1);
+      const samples = [];
+      let cum = 0;
+      for (let i = 0; i < routeCoords.length; i++) {
+        if (i > 0) {
+          cum += haversineMeters(routeCoords[i - 1][0], routeCoords[i - 1][1], routeCoords[i][0], routeCoords[i][1]);
+        }
+        if (i === 0 || i === routeCoords.length - 1 || i % step === 0) {
+          samples.push({ lat: routeCoords[i][0], lon: routeCoords[i][1], distM: cum });
+        }
+      }
+      const scale = totalDistanceM && cum > 0 ? totalDistanceM / cum : 1;
+      this.routeSamples = samples.map((s) => ({ lat: s.lat, lon: s.lon, distM: Math.round(s.distM * scale) }));
+      this.totalRouteDistM = Math.round(totalDistanceM || cum);
     } else {
-      this.routeSamples = this.evaluatedPoints.map((p) => [p.lat, p.lon]);
+      this.routeSamples = this.evaluatedPoints.map((p) => ({ lat: p.lat, lon: p.lon, distM: p.distanceM || 0 }));
+      const lastPt = this.evaluatedPoints[this.evaluatedPoints.length - 1];
+      this.totalRouteDistM = Math.round(totalDistanceM || lastPt?.distanceM || 0);
     }
+  }
+
+  setFuelStations(stations) {
+    this.fuelStations = stations || [];
   }
 
   setRoadEvents(events) {
@@ -265,14 +287,34 @@ export class LiveDriveController {
     return this.lastPos;
   }
 
-  distanceToRouteMeters(lat, lon) {
-    if (!this.routeSamples || this.routeSamples.length === 0) return 0;
-    let minD = Infinity;
-    for (const [rLat, rLon] of this.routeSamples) {
-      const d = haversineMeters(lat, lon, rLat, rLon);
-      if (d < minD) minD = d;
+  projectOntoRoute(lat, lon) {
+    if (!this.routeSamples || this.routeSamples.length === 0) {
+      return { offRouteM: 0, carRouteDistM: 0 };
     }
-    return minD;
+    let bestIdx = 0;
+    let minD = Infinity;
+    for (let i = 0; i < this.routeSamples.length; i++) {
+      const s = this.routeSamples[i];
+      const d = haversineMeters(lat, lon, s.lat, s.lon);
+      if (d < minD) {
+        minD = d;
+        bestIdx = i;
+      }
+    }
+    return { offRouteM: minD, carRouteDistM: this.routeSamples[bestIdx].distM };
+  }
+
+  pickNextFuelStation(carRouteDistM) {
+    const ahead = (this.fuelStations || []).filter((st) => st.routeDistM >= carRouteDistM - 200);
+    if (ahead.length === 0) return null;
+    const first = ahead[0];
+    if (first.sideShort === 'L' && first.isMotorway) {
+      const rightTwin = ahead.find(
+        (st) => st.sideShort === 'P' && Math.abs(st.routeDistM - first.routeDistM) <= 1400
+      );
+      if (rightTwin) return rightTwin;
+    }
+    return first;
   }
 
   setVoiceEnabled(enabled) {
@@ -289,64 +331,54 @@ export class LiveDriveController {
     this.announcedKeys.clear();
 
     if (this.onHudUpdate) {
-      this.onHudUpdate('Tryb jazdy GPS aktywny', 'Oczekiwanie na sygnał lokalizacji…', 0);
+      this.onHudUpdate('Tryb jazdy GPS', 'Szukam sygnału GPS…', 0);
     }
 
     this.watchId = navigator.geolocation.watchPosition(
-      (pos) => this.handlePosition(pos.coords.latitude, pos.coords.longitude, pos.coords.speed),
+      (pos) => this.handlePosition(pos.coords.latitude, pos.coords.longitude, pos.coords.speed, pos.coords.altitude),
       (err) => {
         const msg =
           err.code === 1
-            ? 'Brak zgody na lokalizację GPS. Zezwól przeglądarce na dostęp do lokalizacji.'
-            : 'Chwilowy brak sygnału GPS…';
-        if (this.onHudUpdate) this.onHudUpdate('Tryb jazdy — problem z GPS', msg, 1);
+            ? 'Brak zgody na GPS'
+            : 'Brak sygnału GPS…';
+        if (this.onHudUpdate) this.onHudUpdate('Problem z GPS', msg, 1);
       },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+      { enableHighAccuracy: true, maximumAge: 4000, timeout: 15000 }
     );
 
     if (this.voiceEnabled) {
-      speakPolish('Włączono tryb jazdy Goodroad. Będę informować o zbliżających się zmianach pogody na trasie.');
+      speakPolish('Włączono tryb jazdy Goodroad.');
     }
     return true;
   }
 
-  handlePosition(lat, lon, speedMs) {
+  handlePosition(lat, lon, speedMs, rawAltitudeM = null) {
     this.lastPos = { lat, lon };
-    if (this.onPosition) this.onPosition(lat, lon);
+    // Convert WGS84 ellipsoidal GPS altitude to approx Poland MSL (-38 m) if available
+    const gpsAltM = typeof rawAltitudeM === 'number' && !Number.isNaN(rawAltitudeM)
+      ? Math.max(0, Math.round(rawAltitudeM - 38))
+      : null;
+
     const speedKmh = typeof speedMs === 'number' && speedMs >= 0 ? Math.round(speedMs * 3.6) : null;
 
     if (!this.evaluatedPoints || this.evaluatedPoints.length === 0) {
+      this.lastAltM = gpsAltM;
+      if (this.onPosition) this.onPosition(lat, lon, gpsAltM);
       if (this.onHudUpdate) {
+        const altBit = gpsAltM != null ? ` • ⛰️ ${gpsAltM} m` : '';
         this.onHudUpdate(
-          `GPS aktywny${speedKmh != null ? ` • ${speedKmh} km/h` : ''}`,
-          'Wyznacz trasę, aby monitorować nadchodzącą pogodę przed autem.',
+          `GPS aktywny${speedKmh != null ? ` • ${speedKmh} km/h` : ''}${altBit}`,
+          'Wyznacz trasę',
           0
         );
       }
       return;
     }
 
-    // Off-route detection (> 2500 m from planned route, 90s cooldown) -> automatic recalculation!
-    // Skip off-route weather alerts during dense urban/city driving (unless diverged > 6 km).
-    const distOffRouteM = this.distanceToRouteMeters(lat, lon);
-    const nowMs = Date.now();
-    const inDenseCity = this.isDenseUrbanDriving(lat, lon, speedKmh);
-    const shouldReroute = distOffRouteM > 2500 && (!inDenseCity || distOffRouteM > 6000);
-    if (shouldReroute && !this.rerouting && nowMs - this.lastRerouteMs > 90_000 && this.onOffRoute) {
-      this.lastRerouteMs = nowMs;
-      this.rerouting = true;
-      if (this.onHudUpdate) {
-        this.onHudUpdate(
-          '🔄 Zmieniono trasę — przeliczam pogodę…',
-          `Odchylenie ${(distOffRouteM / 1000).toFixed(1)} km. Sprawdzam warunki na nowej drodze.`,
-          1
-        );
-      }
-      this.onOffRoute(lat, lon, { inDenseCity });
-      return;
-    }
+    // Exact road-distance projection along the dense polyline (matches Google Maps km!)
+    const { offRouteM, carRouteDistM } = this.projectOntoRoute(lat, lon);
 
-    // Find closest checkpoint to current car position
+    // Find closest checkpoint (for elevation fallback & ahead scan)
     let closestIdx = 0;
     let minD = Infinity;
     for (let i = 0; i < this.evaluatedPoints.length; i++) {
@@ -357,77 +389,101 @@ export class LiveDriveController {
       }
     }
 
-    // Search ahead for upcoming point (~18+ km ahead) for dynamic-adaptive voice updates
-    const curDistM = this.evaluatedPoints[closestIdx]?.distanceM || 0;
+    const altM = gpsAltM ?? this.evaluatedPoints[closestIdx]?.elevationM ?? null;
+    this.lastAltM = altM;
+    if (this.onPosition) this.onPosition(lat, lon, altM);
+
+    // Off-route detection (> 2500 m from planned route, 90s cooldown) -> automatic route & weather update!
+    // Skip off-route weather announcements during dense urban/city driving (unless diverged > 6 km).
+    const nowMs = Date.now();
+    const inDenseCity = this.isDenseUrbanDriving(lat, lon, speedKmh);
+    const shouldReroute = offRouteM > 2500 && (!inDenseCity || offRouteM > 6000);
+    if (shouldReroute && !this.rerouting && nowMs - this.lastRerouteMs > 90_000 && this.onOffRoute) {
+      this.lastRerouteMs = nowMs;
+      this.rerouting = true;
+      if (this.onHudUpdate) {
+        this.onHudUpdate('🔄 Zmiana trasy — aktualizuję…', `Odchylenie ${(offRouteM / 1000).toFixed(1)} km`, 1);
+      }
+      this.onOffRoute(lat, lon, { inDenseCity });
+      return;
+    }
+
+    // Upcoming point (~15+ km ahead along actual road) for pill-style HUD & dynamic voice updates
     const aheadPt =
-      this.evaluatedPoints.find((p, i) => i >= closestIdx && (p.distanceM || 0) >= curDistM + 18_000) ||
-      this.evaluatedPoints[Math.min(this.evaluatedPoints.length - 1, closestIdx + 1)];
+      this.evaluatedPoints.find((p) => (p.distanceM || 0) >= carRouteDistM + 15_000) ||
+      this.evaluatedPoints[Math.min(this.evaluatedPoints.length - 1, closestIdx + 1)] ||
+      this.evaluatedPoints[this.evaluatedPoints.length - 1];
+
+    const remRoadKm = Math.max(1, Math.round((this.totalRouteDistM - carRouteDistM) / 1000));
+    const aheadRoadKm = Math.max(1, Math.round(((aheadPt?.distanceM || this.totalRouteDistM) - carRouteDistM) / 1000));
 
     if (this.voiceEnabled && aheadPt) {
       const tNow = Math.round(aheadPt.weather.temp);
       const iconNow = aheadPt.hazard.wmo.icon;
       const sevNow = aheadPt.hazard.severity;
       const pNow = aheadPt.weather.precipitation || 0;
-      const nowMs = Date.now();
 
       if (!this.lastAdaptiveVoice) {
-        this.lastAdaptiveVoice = { t: tNow, icon: iconNow, sev: sevNow, p: pNow, distM: curDistM, ms: nowMs };
+        this.lastAdaptiveVoice = { t: tNow, icon: iconNow, sev: sevNow, p: pNow, distM: carRouteDistM, ms: nowMs };
       } else {
         const prev = this.lastAdaptiveVoice;
-        const distSinceKm = Math.abs(curDistM - prev.distM) / 1000;
+        const distSinceKm = Math.abs(carRouteDistM - prev.distM) / 1000;
         const minSince = (nowMs - prev.ms) / 60_000;
         const tempDiff = Math.abs(tNow - prev.t);
         const crossedFreeze = (prev.t > 1 && tNow <= 1) || (prev.t <= 1 && tNow >= 3);
         const precipChanged = (prev.p < 0.3 && pNow >= 0.6) || (prev.p >= 0.6 && pNow < 0.15);
         const isDynamic = sevNow !== prev.sev || crossedFreeze || precipChanged || iconNow !== prev.icon || tempDiff >= 3;
         const isMild = tempDiff >= 2;
-        const aheadKm = Math.max(5, Math.round(haversineMeters(lat, lon, aheadPt.lat, aheadPt.lon) / 1000));
 
         if (isDynamic && distSinceKm >= 20 && minSince >= 10) {
-          this.lastAdaptiveVoice = { t: tNow, icon: iconNow, sev: sevNow, p: pNow, distM: curDistM, ms: nowMs };
+          this.lastAdaptiveVoice = { t: tNow, icon: iconNow, sev: sevNow, p: pNow, distM: carRouteDistM, ms: nowMs };
           const desc = aheadPt.hazard.alerts[0]?.title || aheadPt.hazard.wmo.text;
-          speakPolish(`Zmiana pogody przed Tobą. Za około ${aheadKm} kilometrów: ${desc}, ${tNow} stopni.`);
+          speakPolish(`Zmiana pogody przed Tobą. Za około ${aheadRoadKm} kilometrów: ${desc}, ${tNow} stopni.`);
         } else if (isMild && distSinceKm >= 70 && minSince >= 35) {
-          this.lastAdaptiveVoice = { t: tNow, icon: iconNow, sev: sevNow, p: pNow, distM: curDistM, ms: nowMs };
-          speakPolish(`Aktualizacja pogody przed Tobą. Za około ${aheadKm} kilometrów ${tNow} stopni, ${aheadPt.hazard.wmo.text}.`);
+          this.lastAdaptiveVoice = { t: tNow, icon: iconNow, sev: sevNow, p: pNow, distM: carRouteDistM, ms: nowMs };
+          speakPolish(`Aktualizacja pogody przed Tobą. Za około ${aheadRoadKm} kilometrów ${tNow} stopni, ${aheadPt.hazard.wmo.text}.`);
         }
       }
     }
 
+    // Nearest upcoming fuel station along the road + altitude snippet
+    const nextFuel = this.pickNextFuelStation(carRouteDistM);
+    const fuelRoadKm = nextFuel ? Math.max(1, Math.round((nextFuel.routeDistM - carRouteDistM) / 1000)) : null;
+    const fuelBit = nextFuel
+      ? ` • ⛽ ${nextFuel.brand} ${fuelRoadKm} km${nextFuel.sideShort ? ` ${nextFuel.sideShort}` : ''}`
+      : '';
+    const altBit = altM != null ? ` • ⛰️ ${altM} m` : '';
+
     // Search ahead for the next checkpoint with hazard severity >= 1
-    let upcomingHazardPt = null;
-    for (let i = closestIdx; i < this.evaluatedPoints.length; i++) {
-      if (this.evaluatedPoints[i].hazard.severity >= 1) {
-        upcomingHazardPt = this.evaluatedPoints[i];
-        break;
-      }
-    }
+    const upcomingHazardPt = this.evaluatedPoints.find(
+      (p) => (p.distanceM || 0) >= carRouteDistM + 2000 && p.hazard.severity >= 1
+    );
 
     if (!upcomingHazardPt) {
-      const dest = this.evaluatedPoints[this.evaluatedPoints.length - 1];
-      const remKm = Math.max(1, Math.round(haversineMeters(lat, lon, dest.lat, dest.lon) / 1000));
+      const aheadIcon = aheadPt?.hazard?.wmo?.icon || '⛅';
+      const aheadTemp = aheadPt ? `${Math.round(aheadPt.weather.temp)}°C` : '';
       if (this.onHudUpdate) {
         this.onHudUpdate(
-          `Dobra pogoda do celu (${remKm} km)${speedKmh != null ? ` • ${speedKmh} km/h` : ''}`,
-          'Brak zapowiadanych zagrożeń pogodowych przed Tobą.',
+          `✅ Dobra droga • ${remRoadKm} km • ${aheadIcon} ${aheadTemp}`,
+          `Brak zagrożeń${fuelBit}${altBit}`,
           0
         );
       }
       return;
     }
 
-    const distToHazardKm = Math.max(1, Math.round(haversineMeters(lat, lon, upcomingHazardPt.lat, upcomingHazardPt.lon) / 1000));
+    const distToHazardKm = Math.max(1, Math.round(((upcomingHazardPt.distanceM || carRouteDistM) - carRouteDistM) / 1000));
     const topAlert = upcomingHazardPt.hazard.alerts[0];
-    const title = `${topAlert.icon} Za ok. ${distToHazardKm} km: ${topAlert.title}`;
-    const sub = `${upcomingHazardPt.placeName} • ${Math.round(upcomingHazardPt.weather.temp)}°C • ${topAlert.detail}`;
+    const title = `${topAlert.icon} ${distToHazardKm} km • ${Math.round(upcomingHazardPt.weather.temp)}°C • ${topAlert.title}`;
+    const sub = `${remRoadKm} km${fuelBit}${altBit}`;
 
     if (this.onHudUpdate) {
       this.onHudUpdate(title, sub, upcomingHazardPt.hazard.severity);
     }
 
-    // Announce automatically once when within 30 km of a warning/danger checkpoint
+    // Announce automatically once when within 25 km of a warning/danger checkpoint
     const announceKey = `${upcomingHazardPt.index}-${topAlert.code}`;
-    if (this.voiceEnabled && distToHazardKm <= 30 && !this.announcedKeys.has(announceKey)) {
+    if (this.voiceEnabled && distToHazardKm <= 25 && !this.announcedKeys.has(announceKey)) {
       this.announcedKeys.add(announceKey);
       speakPolish(
         `Uwaga kierowco. Za około ${distToHazardKm} kilometrów, w okolicach ${upcomingHazardPt.placeName}, ${topAlert.title}. ${topAlert.detail}`

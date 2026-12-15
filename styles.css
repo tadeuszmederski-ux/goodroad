@@ -1899,6 +1899,23 @@ input:focus {
   pointer-events: none;
 }
 
+/* Altitude Badge (Bottom-Left above Legend) */
+.altitude-badge {
+  position: absolute;
+  bottom: 58px;
+  left: 12px;
+  z-index: 452;
+  background: rgba(15, 23, 42, 0.93);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #e0f2fe;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
 /* Map Legend (Bottom-Left, solid surface without blur) */
 .map-legend {
   position: absolute;
@@ -1978,13 +1995,19 @@ input:focus {
 
 .live-hud-title {
   font-weight: 800;
-  font-size: 0.92rem;
+  font-size: 0.86rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .live-hud-sub {
-  font-size: 0.8rem;
+  font-size: 0.76rem;
   color: #cbd5e1;
   margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .live-hud-actions {
@@ -2320,6 +2343,13 @@ input:focus {
     width: 46px;
     height: 46px;
     font-size: 1.24rem;
+  }
+
+  .altitude-badge {
+    bottom: 66px;
+    left: 10px;
+    font-size: 0.7rem;
+    padding: 4px 9px;
   }
 
   .map-legend {

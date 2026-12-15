@@ -23,6 +23,7 @@ import {
 import { enrichCheckpointNames, geocodeSingle, reverseGeocode, searchPlaces } from './geocoding.js';
 import { buildNavigationLinks, calculateRoute, haversineMeters, resetGoogleRoutesCache, sampleRouteCheckpoints } from './routing.js';
 import { fetchRoadAndFuelAlongRoute } from './roadEvents.js';
+import { fetchImgwWarnings, matchImgwWarningsForRoute } from './externalWarnings.js';
 import { computeDepartureOptions, evaluateRouteAtDeparture, fetchBatchWeather } from './weather.js';
 import { MapManager } from './maps/mapManager.js';
 import { RadarController } from './maps/radar.js';
@@ -53,12 +54,16 @@ const state = {
   route: null,
   checkpoints: null,
   weatherSeries: null,
+  imgwWarnings: [],
+  lastWeatherFetchedMs: 0,
   evaluation: null,
   departureOptions: null,
   fuelStations: [],
   roadEvents: [],
   selectedPointIndex: 0
 };
+
+let lastKnownCarPos = null;
 
 // DOM References
 const el = {
@@ -152,6 +157,7 @@ const el = {
   googleMapEl: document.getElementById('googleMapEl'),
   mapToast: document.getElementById('mapToast'),
   radarClockBadge: document.getElementById('radarClockBadge'),
+  altitudeBadge: document.getElementById('altitudeBadge'),
   trafficToggleBtn: document.getElementById('trafficToggleBtn'),
   windToggleBtn: document.getElementById('windToggleBtn'),
   eventsToggleBtn: document.getElementById('eventsToggleBtn'),
@@ -199,8 +205,20 @@ const mapManager = new MapManager(el.osmMapEl, el.googleMapEl, (idx) => {
   selectCheckpoint(idx, false);
 });
 
+function updateAltitudeBadge(altM) {
+  if (!el.altitudeBadge) return;
+  if (typeof altM === 'number' && !Number.isNaN(altM)) {
+    el.altitudeBadge.textContent = `⛰️ ${Math.round(altM)} m n.p.m.`;
+    el.altitudeBadge.classList.remove('hidden');
+  }
+}
+
 const liveDrive = new LiveDriveController({
-  onPosition: (lat, lon) => mapManager.setCarPosition(lat, lon),
+  onPosition: (lat, lon, altM) => {
+    lastKnownCarPos = { lat, lon };
+    mapManager.setCarPosition(lat, lon);
+    if (altM != null) updateAltitudeBadge(altM);
+  },
   onHudUpdate: (title, sub, severity) => {
     el.liveHudTitle.textContent = title;
     el.liveHudSub.textContent = sub;
@@ -596,14 +614,22 @@ async function planTrip() {
       if (!cp.placeName) cp.placeName = `${Math.round(cp.distanceM / 1000)} km trasy`;
     });
 
-    const weatherSeries = await fetchBatchWeather(checkpoints);
+    const [weatherSeries, imgwWarnings] = await Promise.all([
+      fetchBatchWeather(checkpoints),
+      fetchImgwWarnings(false)
+    ]);
 
     state.checkpoints = checkpoints;
     state.weatherSeries = weatherSeries;
+    state.imgwWarnings = imgwWarnings || [];
+    state.lastWeatherFetchedMs = Date.now();
 
     // 4. Evaluate and render IMMEDIATELY (< 1s total!)
     applyDepartureEvaluation(state.departureMs, true);
     el.fitRouteBtn.classList.remove('hidden');
+    if (state.evaluation?.points?.[0]?.elevationM != null && !lastKnownCarPos) {
+      updateAltitudeBadge(state.evaluation.points[0].elevationM);
+    }
 
     // 5. Enrich intermediate town names & roadworks asynchronously in background
     const activeCheckpoints = checkpoints;
@@ -682,6 +708,7 @@ async function loadRoadAndFuelForRoute(route) {
 
   const renderFuelUi = (stations, stillLoading = false) => {
     state.fuelStations = stations;
+    liveDrive.setFuelStations(stations);
     mapManager.renderFuelStations(stations);
 
     // Push fuel stations to native Android floating pill immediately
@@ -831,6 +858,24 @@ function shortHazardTag(code, title) {
   }
 }
 
+function buildCompactRoutePath(route) {
+  const coords = route?.coordinates;
+  if (!Array.isArray(coords) || coords.length < 2) return [];
+  const step = Math.max(1, Math.floor(coords.length / 110));
+  const raw = [];
+  let cum = 0;
+  for (let i = 0; i < coords.length; i++) {
+    if (i > 0) {
+      cum += haversineMeters(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
+    }
+    if (i === 0 || i === coords.length - 1 || i % step === 0) {
+      raw.push([coords[i][0], coords[i][1], cum]);
+    }
+  }
+  const scale = route.totalDistanceM && cum > 0 ? route.totalDistanceM / cum : 1;
+  return raw.map(([lat, lon, d]) => [Number(lat.toFixed(5)), Number(lon.toFixed(5)), Math.round(d * scale)]);
+}
+
 function buildNativeRoutePayload() {
   if (!state.evaluation) return '';
   const { points, summary } = state.evaluation;
@@ -839,9 +884,11 @@ function buildNativeRoutePayload() {
     score: summary?.score ?? 100,
     maxSeverity: summary?.maxSeverity ?? 0,
     voiceEnabled: state.settings.autoVoice !== false,
+    totalDistanceM: Math.round(state.route?.totalDistanceM || points[points.length - 1]?.distanceM || 0),
     destinationLat: state.destination?.lat ?? points[points.length - 1]?.lat ?? 0,
     destinationLon: state.destination?.lon ?? points[points.length - 1]?.lon ?? 0,
     destinationLabel: state.destination?.label || '',
+    routePath: buildCompactRoutePath(state.route),
     checkpoints: (points || []).map((pt, idx) => {
       const top = pt.hazard?.alerts?.[0] || null;
       return {
@@ -850,6 +897,7 @@ function buildNativeRoutePayload() {
         lon: pt.lon,
         distanceM: Math.round(pt.distanceM || 0),
         distanceKm: Math.round((pt.distanceM || 0) / 1000),
+        elevationM: pt.elevationM ?? null,
         placeName: pt.placeName || `${Math.round((pt.distanceM || 0) / 1000)} km trasy`,
         etaText: formatClock(pt.etaMs),
         temp: Math.round(pt.weather?.temp ?? 0),
@@ -871,6 +919,7 @@ function buildNativeRoutePayload() {
       distanceKm: st.distanceKm,
       brand: st.brand,
       is24h: Boolean(st.is24h),
+      isMotorway: Boolean(st.isMotorway),
       sideShort: st.sideShort || ''
     })),
     roadworks: (state.roadEvents || []).map((ev) => ({
@@ -898,14 +947,19 @@ function refreshNativeOverlayPermissionUi() {
 function applyDepartureEvaluation(departureMs, fitBounds = false) {
   setDepartureDate(new Date(departureMs), false);
 
-  const evaluation = evaluateRouteAtDeparture(state.checkpoints, state.weatherSeries, state.departureMs);
+  const baseEval = evaluateRouteAtDeparture(state.checkpoints, state.weatherSeries, state.departureMs);
+  const matchedImgw = matchImgwWarningsForRoute(baseEval.points, state.imgwWarnings || []);
+  const evaluation =
+    matchedImgw.length > 0
+      ? evaluateRouteAtDeparture(state.checkpoints, state.weatherSeries, state.departureMs, matchedImgw)
+      : baseEval;
   const departureOptions = computeDepartureOptions(state.checkpoints, state.weatherSeries, state.departureMs);
 
   state.evaluation = evaluation;
   state.departureOptions = departureOptions;
   state.selectedPointIndex = 0;
 
-  liveDrive.setRoutePoints(evaluation.points, state.route?.coordinates);
+  liveDrive.setRoutePoints(evaluation.points, state.route?.coordinates, state.route?.totalDistanceM);
   try {
     window.GoodRoadAndroid?.syncRoute?.(buildNativeRoutePayload());
   } catch {
@@ -915,6 +969,33 @@ function applyDepartureEvaluation(departureMs, fitBounds = false) {
   renderResults();
   refreshNativeOverlayPermissionUi();
   mapManager.renderRoute(state.route, evaluation.points, { fitBounds });
+}
+
+let weatherRefreshBusy = false;
+async function refreshRouteWeatherLive(force = false) {
+  if (weatherRefreshBusy || !state.checkpoints || !state.route) return;
+  const ageMs = Date.now() - (state.lastWeatherFetchedMs || 0);
+  if (!force && ageMs < 10 * 60_000) return;
+
+  weatherRefreshBusy = true;
+  try {
+    const [freshSeries, freshImgw] = await Promise.all([
+      fetchBatchWeather(state.checkpoints),
+      fetchImgwWarnings(true)
+    ]);
+    state.weatherSeries = freshSeries;
+    state.imgwWarnings = freshImgw || [];
+    state.lastWeatherFetchedMs = Date.now();
+
+    // If departure was "Teraz" (within past 20 min) or in Live Drive, advance clock to real current time!
+    const nowMs = Date.now();
+    const isNearNow = Math.abs(state.departureMs - nowMs) < 25 * 60_000 || liveDrive.active;
+    applyDepartureEvaluation(isNearNow ? nowMs : state.departureMs, false);
+  } catch {
+    // keep cached forecast on transient network error
+  } finally {
+    weatherRefreshBusy = false;
+  }
 }
 
 function renderResults() {
@@ -1809,7 +1890,13 @@ function bindEvents() {
     if (!('geolocation' in navigator) || followWatchId != null || liveDrive.active) return;
     followWatchId = navigator.geolocation.watchPosition(
       (pos) => {
-        mapManager.setCarPosition(pos.coords.latitude, pos.coords.longitude);
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        lastKnownCarPos = { lat, lon };
+        mapManager.setCarPosition(lat, lon);
+        if (typeof pos.coords.altitude === 'number' && !Number.isNaN(pos.coords.altitude)) {
+          updateAltitudeBadge(Math.max(0, Math.round(pos.coords.altitude - 38)));
+        }
       },
       () => {},
       { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
@@ -1842,11 +1929,15 @@ function bindEvents() {
       (pos) => {
         const lat = pos.coords.latitude;
         const lon = pos.coords.longitude;
+        lastKnownCarPos = { lat, lon };
         mapManager.setCarPosition(lat, lon);
+        if (typeof pos.coords.altitude === 'number' && !Number.isNaN(pos.coords.altitude)) {
+          updateAltitudeBadge(Math.max(0, Math.round(pos.coords.altitude - 38)));
+        }
         mapManager.centerOn(lat, lon, 14);
         startFollowWatch();
         el.centerMeBtn.classList.remove('loading');
-        showMapToast('🛣️ Śledzenie auta w środku mapy');
+        showMapToast('📍 Śledzenie auta w środku mapy');
       },
       () => {
         el.centerMeBtn.classList.remove('loading');
@@ -1858,8 +1949,32 @@ function bindEvents() {
 
   el.fitRouteBtn.addEventListener('click', () => {
     stopFollowWatch();
-    mapManager.fitRoute();
-    showMapToast('🎯 Widok całej trasy');
+    const carPos = liveDrive.getLastPosition() || lastKnownCarPos;
+    mapManager.fitRoute(carPos);
+    showMapToast(carPos ? '🛣️ Pozostała trasa do celu' : '🛣️ Widok całej trasy');
+  });
+
+  // Periodic 10-minute live weather + IMGW forecast refresh (and immediate refresh on resume after >10 min!)
+  setInterval(() => {
+    refreshRouteWeatherLive(false);
+  }, 10 * 60_000);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      refreshRouteWeatherLive(false);
+    }
+  });
+
+  // When native Android background service detects an off-route change, sync the new route into GoodRoad map too!
+  window.addEventListener('goodroad-reroute-from', async (ev) => {
+    const detail = ev?.detail;
+    if (!detail || typeof detail.lat !== 'number' || !state.destination) return;
+    lastKnownCarPos = { lat: detail.lat, lon: detail.lon };
+    const name = (await reverseGeocode(detail.lat, detail.lon)) || 'Bieżąca pozycja GPS';
+    state.origin = { label: name, lat: detail.lat, lon: detail.lon };
+    el.originInput.value = name;
+    setDepartureDate(new Date(), false);
+    await planTrip();
   });
 
   // Phone Wi-Fi & QR Modal (with optional client-side #gkey= transfer so user never retypes API key on phone!)

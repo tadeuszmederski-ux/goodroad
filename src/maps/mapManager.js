@@ -135,8 +135,8 @@ export class MapManager {
     this.active.focusPoint(index);
   }
 
-  fitRoute() {
-    this.active.fitRoute();
+  fitRoute(carPos = null) {
+    this.active.fitRoute(carPos);
   }
 
   setCarPosition(lat, lon) {

@@ -369,10 +369,33 @@ export class OsmMapRenderer {
     }
   }
 
-  fitRoute() {
+  fitRoute(carPos = null) {
     this.userDraggedMap = true;
     this.setFollowCar(false);
-    if (this.map && this.routeBounds) {
+    if (!this.map) return;
+
+    // When driving, frame strictly the REMAINING route from current vehicle position to destination!
+    const coords = this.lastRoute?.coordinates;
+    if (carPos && typeof carPos.lat === 'number' && Array.isArray(coords) && coords.length >= 2) {
+      let bestIdx = 0;
+      let bestD2 = Infinity;
+      for (let i = 0; i < coords.length; i++) {
+        const dLat = coords[i][0] - carPos.lat;
+        const dLon = (coords[i][1] - carPos.lon) * 0.65;
+        const d2 = dLat * dLat + dLon * dLon;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestIdx = i;
+        }
+      }
+      if (bestD2 < 0.04 && bestIdx < coords.length - 1) {
+        const remCoords = [[carPos.lat, carPos.lon], ...coords.slice(bestIdx)];
+        this.map.fitBounds(L.latLngBounds(remCoords), { padding: [46, 46] });
+        return;
+      }
+    }
+
+    if (this.routeBounds) {
       this.map.fitBounds(this.routeBounds, { padding: [46, 46] });
     }
   }

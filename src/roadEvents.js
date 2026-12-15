@@ -136,7 +136,11 @@ function normalizeFuelBrand(rawBrand, rawName = '') {
   return raw.length > 24 ? `${raw.slice(0, 22)}…` : raw;
 }
 
-function buildFuelStationObj({ id, lat, lon, match, brandRaw, nameRaw, openingHours, hasLpg }) {
+function detectMotorwayContext(text) {
+  return /\b(A[12468]|A18|S[1-9]\d?|MOP|Autostrada|Droga ekspresowa|Autobahn)\b/i.test(text || '');
+}
+
+function buildFuelStationObj({ id, lat, lon, match, brandRaw, nameRaw, openingHours, hasLpg, isMotorway = false }) {
   const brand = normalizeFuelBrand(brandRaw, nameRaw);
   const cleanName = (nameRaw || '').trim();
   const extraName =
@@ -171,6 +175,7 @@ function buildFuelStationObj({ id, lat, lon, match, brandRaw, nameRaw, openingHo
     extraName,
     is24h,
     hasLpg: Boolean(hasLpg),
+    isMotorway: Boolean(isMotorway),
     openingHours: openingHours || '',
     side: match.side,
     sideLabel,
@@ -181,10 +186,10 @@ function buildFuelStationObj({ id, lat, lon, match, brandRaw, nameRaw, openingHo
 }
 
 /**
- * Deduplicate same-side OSM node+way duplicates AND apply motorway right-side priority:
- * When twin stations exist at roughly the same kilometer (<= 1.4 km) on BOTH right (P) and left (L) sides
- * (typical motorway/expressway twin MOPs like on A4/A1/S7), keep the RIGHT-side station and hide the
- * unreachable opposite-side left twin! Standalone left-side stations (no right twin nearby) are still kept.
+ * Deduplicate same-side OSM node+way duplicates AND apply right-side priority ONLY on motorways/expressways:
+ * - On motorways / expressways (A/S/MOP): if BOTH a RIGHT (P) and LEFT (L) station sit within ±1.4 km,
+ *   prefer the RIGHT-side station and hide the opposite-side motorway twin.
+ * - On ordinary roads (DK, DW, local roads): keep BOTH P and L stations visible!
  */
 function dedupeAndPrioritizeFuelStations(rawStations) {
   const sorted = [...rawStations].sort((a, b) => a.routeDistM - b.routeDistM || b.richness - a.richness);
@@ -193,11 +198,10 @@ function dedupeAndPrioritizeFuelStations(rawStations) {
   for (const st of sorted) {
     const dupIdx = deduped.findIndex(
       (prev) =>
-        Math.abs(prev.routeDistM - st.routeDistM) < 260 &&
-        (prev.side === st.side || haversineMeters(prev.lat, prev.lon, st.lat, st.lon) < 170)
+        Math.abs(prev.routeDistM - st.routeDistM) < 240 &&
+        (prev.side === st.side || haversineMeters(prev.lat, prev.lon, st.lat, st.lon) < 160)
     );
     if (dupIdx >= 0) {
-      // Prefer right side on exact same spot, or richer metadata
       const prev = deduped[dupIdx];
       if ((st.side === 'right' && prev.side !== 'right') || (st.side === prev.side && st.richness > prev.richness)) {
         deduped[dupIdx] = st;
@@ -207,12 +211,14 @@ function dedupeAndPrioritizeFuelStations(rawStations) {
     }
   }
 
-  // Motorway/expressway twin-MOP filter: if a RIGHT-side station exists within ±1400 m of a LEFT-side station,
-  // suppress the opposite-side LEFT twin so the driver is always guided to the right-side MOP!
-  const rightStations = deduped.filter((s) => s.side === 'right');
+  const rightMotorwayStations = deduped.filter((s) => s.side === 'right' && s.isMotorway);
   return deduped.filter((st) => {
     if (st.side !== 'left') return true;
-    const hasRightTwin = rightStations.some((rs) => Math.abs(rs.routeDistM - st.routeDistM) <= 1400);
+    // On ordinary roads (non-motorway), show BOTH left & right stations!
+    if (!st.isMotorway && !rightMotorwayStations.some((rs) => Math.abs(rs.routeDistM - st.routeDistM) <= 1400)) {
+      return true;
+    }
+    const hasRightTwin = rightMotorwayStations.some((rs) => Math.abs(rs.routeDistM - st.routeDistM) <= 1400);
     return !hasRightTwin;
   });
 }
@@ -371,6 +377,7 @@ async function fetchFuelViaNominatim(samples, totalDistM, onFuelProgress) {
 
             const et = it.extratags || {};
             const fallbackName = (it.name || (it.display_name || '').split(',')[0] || '').trim();
+            const isMotorway = detectMotorwayContext(`${it.display_name || ''} ${fallbackName} ${et.ref || ''}`);
             collected.push(
               buildFuelStationObj({
                 id: `nom-fuel-${it.osm_type || 'n'}-${it.osm_id || `${lat}-${lon}`}`,
@@ -380,7 +387,8 @@ async function fetchFuelViaNominatim(samples, totalDistM, onFuelProgress) {
                 brandRaw: et.brand || et.operator || '',
                 nameRaw: fallbackName,
                 openingHours: et.opening_hours || '',
-                hasLpg: et['fuel:lpg'] === 'yes'
+                hasLpg: et['fuel:lpg'] === 'yes',
+                isMotorway
               })
             );
           }
@@ -484,6 +492,9 @@ out center tags;
 
       if (tags.amenity === 'fuel') {
         if (match.offsetM > 420) continue;
+        const isMotorway =
+          tags.highway === 'services' ||
+          detectMotorwayContext(`${tags.name || ''} ${tags['addr:street'] || ''} ${tags.ref || ''}`);
         overpassFuel.push(
           buildFuelStationObj({
             id: `fuel-${el.type}-${el.id}`,
@@ -493,7 +504,8 @@ out center tags;
             brandRaw: tags.brand || tags.operator || '',
             nameRaw: tags.name || '',
             openingHours: tags.opening_hours || '',
-            hasLpg: tags['fuel:lpg'] === 'yes'
+            hasLpg: tags['fuel:lpg'] === 'yes',
+            isMotorway
           })
         );
       } else {
