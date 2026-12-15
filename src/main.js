@@ -2286,7 +2286,9 @@ async function checkForApkReleaseUpdate() {
       typeof window.GoodRoadAndroid.getAppVersionName === 'function'
         ? window.GoodRoadAndroid.getAppVersionName()
         : '1.3';
-    const isOlderInstalledApk = installedVer !== APP_VERSION;
+    // Compare major.minor (e.g. 1.5 vs 1.5) so pure WWW patches (1.5.1) don't nag for a new APK
+    const majorMinor = (v) => String(v || '').split('.').slice(0, 2).join('.');
+    const isOlderInstalledApk = majorMinor(installedVer) !== majorMinor(APP_VERSION);
 
     let latestTs = localStorage.getItem(APK_LATEST_CACHED_KEY) || '';
     const lastCheck = parseInt(localStorage.getItem(APK_LAST_CHECK_KEY) || '0', 10);

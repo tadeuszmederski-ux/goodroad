@@ -229,23 +229,20 @@ function dedupeAndPrioritizeFuelStations(rawStations) {
  */
 async function fetchTomTomIncidents(route, samples, tomtomApiKey) {
   const key = (tomtomApiKey || '').trim();
-  if (!key) return { events: [], used: false };
+  if (!key) return { events: [], used: false, errorCode: null };
 
-  const coords = route.coordinates;
-  let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
-  for (const [lat, lon] of coords) {
-    if (lat < minLat) minLat = lat;
-    if (lat > maxLat) maxLat = lat;
-    if (lon < minLon) minLon = lon;
-    if (lon > maxLon) maxLon = lon;
-  }
-
-  // TomTom bbox: minLon,minLat,maxLon,maxLat (note: split if bbox area > 10,000 km2 — we chunk by ~100 km!)
+  // TomTom strictly enforces max bbox area <= 10,000 km².
+  // Chunk route into compact ~55 km segments (and guarantee area < 7,500 km² per request).
   const totalDistM = route.totalDistanceM || samples[samples.length - 1]?.distM || 0;
-  const numChunks = Math.max(1, Math.min(4, Math.ceil(totalDistM / 110_000)));
+  const numChunks = Math.max(1, Math.min(10, Math.ceil(totalDistM / 55_000)));
   const chunkSize = Math.max(1, Math.floor(samples.length / numChunks));
   const events = [];
   let anyOk = false;
+  let lastErrorCode = null;
+
+  const fields = encodeURIComponent(
+    '{incidents{type,geometry{type,coordinates},properties{iconCategory,magnitudeOfDelay,events{description},from,to,roadNumbers,delay,length}}}'
+  );
 
   for (let c = 0; c < numChunks; c++) {
     const startIdx = c * chunkSize;
@@ -261,71 +258,90 @@ async function fetchTomTomIncidents(route, samples, tomtomApiKey) {
       if (p.lon > cMaxLon) cMaxLon = p.lon;
     }
 
-    const bbox = `${(cMinLon - 0.02).toFixed(4)},${(cMinLat - 0.02).toFixed(4)},${(cMaxLon + 0.02).toFixed(4)},${(cMaxLat + 0.02).toFixed(4)}`;
-    const fields = encodeURIComponent(
-      '{incidents{type,geometry{type,coordinates},properties{iconCategory,magnitudeOfDelay,events{description},from,to,roadNumbers,delay,length}}}'
-    );
-    const url =
-      `https://api.tomtom.com/traffic/services/5/incidentDetails` +
-      `?key=${encodeURIComponent(key)}` +
-      `&bbox=${bbox}` +
-      `&fields=${fields}` +
-      `&language=pl-PL` +
-      `&categoryFilter=1,6,7,8,9` +
-      `&timeValidityFilter=present`;
+    const minLon = cMinLon - 0.015;
+    const minLat = cMinLat - 0.015;
+    const maxLon = cMaxLon + 0.015;
+    const maxLat = cMaxLat + 0.015;
 
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 7000);
-      const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(timer);
-      if (!res.ok) continue;
-      anyOk = true;
-      const data = await res.json();
-      const list = Array.isArray(data?.incidents) ? data.incidents : [];
+    // Guard against huge diagonal bbox (> 8,000 km²) by splitting in half if needed
+    const approxH = (maxLat - minLat) * 111;
+    const approxW = (maxLon - minLon) * 72;
+    const boxes =
+      approxH * approxW > 7500 && chunk.length >= 4
+        ? [chunk.slice(0, Math.floor(chunk.length / 2) + 1), chunk.slice(Math.floor(chunk.length / 2))].map((sub) => {
+            const sMinLat = Math.min(...sub.map((p) => p.lat)) - 0.015;
+            const sMaxLat = Math.max(...sub.map((p) => p.lat)) + 0.015;
+            const sMinLon = Math.min(...sub.map((p) => p.lon)) - 0.015;
+            const sMaxLon = Math.max(...sub.map((p) => p.lon)) + 0.015;
+            return `${sMinLon.toFixed(4)},${sMinLat.toFixed(4)},${sMaxLon.toFixed(4)},${sMaxLat.toFixed(4)}`;
+          })
+        : [`${minLon.toFixed(4)},${minLat.toFixed(4)},${maxLon.toFixed(4)},${maxLat.toFixed(4)}`];
 
-      for (let i = 0; i < list.length; i++) {
-        const inc = list[i];
-        const geom = inc?.geometry;
-        let lat = null, lon = null;
-        if (geom?.type === 'Point' && Array.isArray(geom.coordinates)) {
-          [lon, lat] = geom.coordinates;
-        } else if (geom?.type === 'LineString' && Array.isArray(geom.coordinates) && geom.coordinates.length > 0) {
-          const mid = geom.coordinates[Math.floor(geom.coordinates.length / 2)];
-          [lon, lat] = mid;
+    for (const bbox of boxes) {
+      const url =
+        `https://api.tomtom.com/traffic/services/5/incidentDetails` +
+        `?key=${encodeURIComponent(key)}` +
+        `&bbox=${bbox}` +
+        `&fields=${fields}` +
+        `&language=pl-PL` +
+        `&timeValidityFilter=present`;
+
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 7000);
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timer);
+        if (!res.ok) {
+          lastErrorCode = res.status;
+          continue;
         }
-        if (typeof lat !== 'number' || typeof lon !== 'number') continue;
+        anyOk = true;
+        const data = await res.json();
+        const list = Array.isArray(data?.incidents) ? data.incidents : [];
 
-        const match = closestRouteMatch(lat, lon, samples);
-        if (match.offsetM > 320) continue;
+        for (let i = 0; i < list.length; i++) {
+          const inc = list[i];
+          const geom = inc?.geometry;
+          let lat = null, lon = null;
+          if (geom?.type === 'Point' && Array.isArray(geom.coordinates)) {
+            [lon, lat] = geom.coordinates;
+          } else if (geom?.type === 'LineString' && Array.isArray(geom.coordinates) && geom.coordinates.length > 0) {
+            const mid = geom.coordinates[Math.floor(geom.coordinates.length / 2)];
+            [lon, lat] = mid;
+          }
+          if (typeof lat !== 'number' || typeof lon !== 'number') continue;
 
-        const props = inc.properties || {};
-        const cat = TOMTOM_CATEGORY_LABELS[props.iconCategory] || { icon: '🚧', label: 'Utrudnienie drogowe' };
-        const roadRef = Array.isArray(props.roadNumbers) && props.roadNumbers.length > 0 ? ` (${props.roadNumbers[0]})` : '';
-        const desc = props.events?.[0]?.description || '';
-        const delayMin = props.delay ? Math.round(props.delay / 60) : 0;
-        const fromTo = props.from && props.to ? `${props.from} → ${props.to}` : props.from || '';
-        const detailParts = [desc, fromTo, delayMin >= 2 ? `opóźnienie +${delayMin} min` : ''].filter(Boolean);
+          const match = closestRouteMatch(lat, lon, samples);
+          if (match.offsetM > 350) continue;
 
-        events.push({
-          id: `tt-${c}-${i}-${Math.round(match.routeDistM)}`,
-          kind: 'roadwork',
-          source: 'tomtom',
-          icon: cat.icon,
-          lat,
-          lon,
-          routeDistM: Math.round(match.routeDistM),
-          distanceKm: Math.round(match.routeDistM / 1000),
-          title: `${cat.label}${roadRef}`,
-          detail: detailParts.join(' • ') || 'Zdarzenie na żywo (TomTom Traffic)'
-        });
+          const props = inc.properties || {};
+          const cat = TOMTOM_CATEGORY_LABELS[props.iconCategory] || { icon: '🚧', label: 'Utrudnienie drogowe' };
+          const roadRef = Array.isArray(props.roadNumbers) && props.roadNumbers.length > 0 ? ` (${props.roadNumbers[0]})` : '';
+          const desc = props.events?.[0]?.description || '';
+          const delayMin = props.delay ? Math.round(props.delay / 60) : 0;
+          const fromTo = props.from && props.to ? `${props.from} → ${props.to}` : props.from || '';
+          const detailParts = [desc, fromTo, delayMin >= 2 ? `opóźnienie +${delayMin} min` : ''].filter(Boolean);
+
+          events.push({
+            id: `tt-${c}-${i}-${Math.round(match.routeDistM)}`,
+            kind: 'roadwork',
+            source: 'tomtom',
+            icon: cat.icon,
+            lat,
+            lon,
+            routeDistM: Math.round(match.routeDistM),
+            distanceKm: Math.round(match.routeDistM / 1000),
+            title: `${cat.label}${roadRef}`,
+            detail: detailParts.join(' • ') || 'Zdarzenie na żywo (TomTom Traffic)'
+          });
+        }
+      } catch {
+        // ignore transient network error
       }
-    } catch {
-      // ignore chunk error
     }
   }
 
-  return { events, used: anyOk };
+  return { events, used: anyOk, errorCode: anyOk ? null : lastErrorCode };
 }
 
 /**
@@ -476,6 +492,7 @@ out center tags;
   ]);
 
   if (ttRes.used) roadSources.push('TomTom');
+  else if (ttRes.errorCode) roadSources.push(`TomTom błąd ${ttRes.errorCode}`);
 
   const osmRoadworks = [];
   const overpassFuel = [];
