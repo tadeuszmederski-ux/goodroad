@@ -120,6 +120,10 @@ export class MapManager {
     this.google.setFollowCar(enabled);
   }
 
+  isFollowingCar() {
+    return Boolean(this.active?.followCar);
+  }
+
   setOnFollowCarChange(cb) {
     this.osm.onFollowCarChange = cb;
     this.google.onFollowCarChange = cb;

@@ -195,6 +195,7 @@ export class LiveDriveController {
     this.active = false;
     this.voiceEnabled = true;
     this.announcedKeys = new Set();
+    this.announcedCodeTimes = new Map();
     this.evaluatedPoints = [];
     this.roadEvents = [];
     this.fuelStations = [];
@@ -204,8 +205,58 @@ export class LiveDriveController {
     this.lastAltM = null;
     this.lastRerouteMs = 0;
     this.rerouting = false;
+    this.offRouteStreak = 0;
+    this.offRouteStartMs = 0;
+    this.offRouteStartPos = null;
     this.recentSpeeds = [];
     this.lastAdaptiveVoice = null;
+  }
+
+  resetOffRouteTracker() {
+    this.offRouteStreak = 0;
+    this.offRouteStartMs = 0;
+    this.offRouteStartPos = null;
+  }
+
+  /**
+   * Check whether the new route's ahead weather meaningfully changed vs. the last spoken weather
+   * so rerouting never repeats identical weather forecasts.
+   */
+  didAheadWeatherChange(points) {
+    if (!Array.isArray(points) || points.length === 0) return false;
+    const aheadPt =
+      points.find((p) => (p.distanceM || 0) >= 15_000) ||
+      points[Math.min(1, points.length - 1)] ||
+      points[0];
+    if (!aheadPt) return false;
+
+    const tNow = Math.round(aheadPt.weather?.temp ?? 0);
+    const iconNow = aheadPt.hazard?.wmo?.icon || '';
+    const sevNow = aheadPt.hazard?.severity ?? 0;
+    const pNow = aheadPt.weather?.precipitation || 0;
+    const codeNow = aheadPt.hazard?.alerts?.[0]?.code || '';
+
+    const prev = this.lastAdaptiveVoice;
+    if (!prev) {
+      this.lastAdaptiveVoice = { t: tNow, icon: iconNow, sev: sevNow, p: pNow, code: codeNow, distM: 0, ms: Date.now() };
+      return sevNow >= 1;
+    }
+
+    const tempDiff = Math.abs(tNow - prev.t);
+    const crossedFreeze = (prev.t > 1 && tNow <= 1) || (prev.t <= 1 && tNow >= 3);
+    const precipChanged = (prev.p < 0.3 && pNow >= 0.6) || (prev.p >= 0.6 && pNow < 0.15);
+    const changed =
+      sevNow !== prev.sev ||
+      (sevNow >= 1 && codeNow && codeNow !== prev.code) ||
+      crossedFreeze ||
+      precipChanged ||
+      iconNow !== prev.icon ||
+      tempDiff >= 2;
+
+    if (changed) {
+      this.lastAdaptiveVoice = { t: tNow, icon: iconNow, sev: sevNow, p: pNow, code: codeNow, distM: 0, ms: Date.now() };
+    }
+    return changed;
   }
 
   /**
@@ -243,14 +294,18 @@ export class LiveDriveController {
     return false;
   }
 
-  setRoutePoints(points, routeCoords = null, totalDistanceM = null) {
+  setRoutePoints(points, routeCoords = null, totalDistanceM = null, { preserveVoiceHistory = false } = {}) {
     this.evaluatedPoints = points || [];
     this.announcedKeys.clear();
-    this.lastAdaptiveVoice = null;
+    this.resetOffRouteTracker();
+    if (!preserveVoiceHistory) {
+      this.lastAdaptiveVoice = null;
+      this.announcedCodeTimes.clear();
+    }
 
     if (Array.isArray(routeCoords) && routeCoords.length >= 2) {
       // Build dense samples with exact cumulative road distance along routeCoords
-      const step = Math.max(1, Math.floor(routeCoords.length / 260));
+      const step = Math.max(1, Math.floor(routeCoords.length / 300));
       const samples = [];
       let cum = 0;
       for (let i = 0; i < routeCoords.length; i++) {
@@ -291,6 +346,11 @@ export class LiveDriveController {
     if (!this.routeSamples || this.routeSamples.length === 0) {
       return { offRouteM: 0, carRouteDistM: 0 };
     }
+    if (this.routeSamples.length === 1) {
+      const s = this.routeSamples[0];
+      return { offRouteM: haversineMeters(lat, lon, s.lat, s.lon), carRouteDistM: s.distM };
+    }
+
     let bestIdx = 0;
     let minD = Infinity;
     for (let i = 0; i < this.routeSamples.length; i++) {
@@ -301,7 +361,37 @@ export class LiveDriveController {
         bestIdx = i;
       }
     }
-    return { offRouteM: minD, carRouteDistM: this.routeSamples[bestIdx].distM };
+
+    // Project orthogonally onto nearby polyline segments so curves never inflate offRouteM!
+    let bestOffM = minD;
+    let bestDistM = this.routeSamples[bestIdx].distM;
+    const segStart = Math.max(0, bestIdx - 4);
+    const segEnd = Math.min(this.routeSamples.length - 2, bestIdx + 3);
+    for (let i = segStart; i <= segEnd; i++) {
+      const a = this.routeSamples[i];
+      const b = this.routeSamples[i + 1];
+      const cosLat = Math.cos((a.lat * Math.PI) / 180);
+      const ax = a.lon * cosLat;
+      const ay = a.lat;
+      const bx = b.lon * cosLat;
+      const by = b.lat;
+      const px = lon * cosLat;
+      const py = lat;
+      const dx = bx - ax;
+      const dy = by - ay;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq <= 1e-12) continue;
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+      const projLat = a.lat + t * (b.lat - a.lat);
+      const projLon = a.lon + t * (b.lon - a.lon);
+      const offM = haversineMeters(lat, lon, projLat, projLon);
+      if (offM < bestOffM) {
+        bestOffM = offM;
+        bestDistM = Math.round(a.distM + t * (b.distM - a.distM));
+      }
+    }
+
+    return { offRouteM: bestOffM, carRouteDistM: bestDistM };
   }
 
   pickNextFuelStation(carRouteDistM) {
@@ -335,7 +425,14 @@ export class LiveDriveController {
     }
 
     this.watchId = navigator.geolocation.watchPosition(
-      (pos) => this.handlePosition(pos.coords.latitude, pos.coords.longitude, pos.coords.speed, pos.coords.altitude),
+      (pos) =>
+        this.handlePosition(
+          pos.coords.latitude,
+          pos.coords.longitude,
+          pos.coords.speed,
+          pos.coords.altitude,
+          pos.coords.accuracy
+        ),
       (err) => {
         const msg =
           err.code === 1
@@ -352,7 +449,7 @@ export class LiveDriveController {
     return true;
   }
 
-  handlePosition(lat, lon, speedMs, rawAltitudeM = null) {
+  handlePosition(lat, lon, speedMs, rawAltitudeM = null, accuracyM = null) {
     this.lastPos = { lat, lon };
     // Convert WGS84 ellipsoidal GPS altitude to approx Poland MSL (-38 m) if available
     const gpsAltM = typeof rawAltitudeM === 'number' && !Number.isNaN(rawAltitudeM)
@@ -393,16 +490,45 @@ export class LiveDriveController {
     this.lastAltM = altM;
     if (this.onPosition) this.onPosition(lat, lon, altM);
 
-    // Off-route detection (> 2500 m from planned route, 90s cooldown) -> automatic route & weather update!
-    // Skip off-route weather announcements during dense urban/city driving (unless diverged > 6 km).
+    // Relaxed, hysteresis-confirmed off-route detection (no false triggers on junctions/GPS jitter!):
+    // - Ignore inaccurate fixes (> 120 m) for off-route detection.
+    // - City: confirm >= 1.5 km off-route across >= 3 accurate fixes (>= 20s, >= 350 m moved) -> SILENT route update (no weather speech).
+    // - Intercity: confirm >= 3.5 km off-route across >= 3 accurate fixes (>= 25s, >= 500 m moved) -> route update (speak only if weather changed).
     const nowMs = Date.now();
     const inDenseCity = this.isDenseUrbanDriving(lat, lon, speedKmh);
-    const shouldReroute = offRouteM > 2500 && (!inDenseCity || offRouteM > 6000);
-    if (shouldReroute && !this.rerouting && nowMs - this.lastRerouteMs > 90_000 && this.onOffRoute) {
+    const isAccurateFix = accuracyM == null || (!Number.isNaN(accuracyM) && accuracyM <= 120);
+    const offThresholdM = inDenseCity ? 1500 : 3500;
+    const resetThresholdM = inDenseCity ? 900 : 2200;
+    const requiredDurationMs = inDenseCity ? 20_000 : 25_000;
+    const requiredMovedM = inDenseCity ? 350 : 500;
+
+    if (isAccurateFix) {
+      if (offRouteM > offThresholdM) {
+        if (this.offRouteStreak === 0) {
+          this.offRouteStartMs = nowMs;
+          this.offRouteStartPos = { lat, lon };
+        }
+        this.offRouteStreak += 1;
+      } else if (offRouteM < resetThresholdM) {
+        this.resetOffRouteTracker();
+      }
+    }
+
+    const movedSinceOffStartM = this.offRouteStartPos
+      ? haversineMeters(this.offRouteStartPos.lat, this.offRouteStartPos.lon, lat, lon)
+      : 0;
+    const sustainedOffRoute =
+      this.offRouteStreak >= 3 &&
+      nowMs - this.offRouteStartMs >= requiredDurationMs &&
+      movedSinceOffStartM >= requiredMovedM;
+    const cooldownOk = nowMs - this.lastRerouteMs > 180_000 || (offRouteM > 8000 && nowMs - this.lastRerouteMs > 60_000);
+
+    if (sustainedOffRoute && !this.rerouting && cooldownOk && this.onOffRoute) {
       this.lastRerouteMs = nowMs;
+      this.resetOffRouteTracker();
       this.rerouting = true;
       if (this.onHudUpdate) {
-        this.onHudUpdate('🔄 Zmiana trasy — aktualizuję…', `Odchylenie ${(offRouteM / 1000).toFixed(1)} km`, 1);
+        this.onHudUpdate('🔄 Aktualizuję trasę…', `Odchylenie ${(offRouteM / 1000).toFixed(1)} km`, 0);
       }
       this.onOffRoute(lat, lon, { inDenseCity });
       return;
@@ -481,10 +607,17 @@ export class LiveDriveController {
       this.onHudUpdate(title, sub, upcomingHazardPt.hazard.severity);
     }
 
-    // Announce automatically once when within 25 km of a warning/danger checkpoint
+    // Announce automatically once when within 25 km of a warning/danger checkpoint (avoid repeating same code within 25 min!)
     const announceKey = `${upcomingHazardPt.index}-${topAlert.code}`;
-    if (this.voiceEnabled && distToHazardKm <= 25 && !this.announcedKeys.has(announceKey)) {
+    const lastCodeMs = this.announcedCodeTimes.get(topAlert.code) || 0;
+    if (
+      this.voiceEnabled &&
+      distToHazardKm <= 25 &&
+      !this.announcedKeys.has(announceKey) &&
+      nowMs - lastCodeMs > 25 * 60_000
+    ) {
       this.announcedKeys.add(announceKey);
+      this.announcedCodeTimes.set(topAlert.code, nowMs);
       speakPolish(
         `Uwaga kierowco. Za około ${distToHazardKm} kilometrów, w okolicach ${upcomingHazardPt.placeName}, ${topAlert.title}. ${topAlert.detail}`
       );

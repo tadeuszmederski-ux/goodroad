@@ -72,7 +72,8 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         private const val NOTIFICATION_ID = 1201
         private const val ANNOUNCE_RADIUS_KM = 25
         private const val WEATHER_REFRESH_INTERVAL_MS = 10 * 60_000L
-        private const val OFF_ROUTE_COOLDOWN_MS = 120_000L
+        private const val OFF_ROUTE_COOLDOWN_MS = 180_000L
+        private const val ALERT_CODE_COOLDOWN_MS = 25 * 60_000L
 
         @Volatile
         var isRunning: Boolean = false
@@ -191,15 +192,29 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     private var voiceEnabled: Boolean = true
     private var currentSpeakSummary: String = "GoodRoad monitoruje pogodę na Twojej trasie."
     private val announcedKeys = HashSet<String>()
+    private val announcedCodeTimes = HashMap<String, Long>()
+    private var lastSyncedDestKey: String = ""
 
-    // Background live weather refresh & off-route state
+    // Background live weather refresh & off-route hysteresis state
     private var lastWeatherRefreshMs: Long = 0L
     private var lastOffRouteRerouteMs: Long = 0L
+    private var lastGpsFixMs: Long = 0L
+    private var offRouteStreak: Int = 0
+    private var offRouteStartMs: Long = 0L
+    private var offRouteStartLat: Double = 0.0
+    private var offRouteStartLon: Double = 0.0
     @Volatile
     private var bgBusy: Boolean = false
     private var baselineTempC: Int? = null
     private var baselineSeverity: Int? = null
     private var baselinePrecipMm: Double? = null
+
+    private fun resetOffRouteTracker() {
+        offRouteStreak = 0
+        offRouteStartMs = 0L
+        offRouteStartLat = 0.0
+        offRouteStartLon = 0.0
+    }
 
     // Adaptive voice cadence state (matches map cloud-pill dynamics!)
     private var lastVoiceTempC: Int? = null
@@ -482,13 +497,19 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             }
             roadworks = parsedWorks
             lastWeatherRefreshMs = System.currentTimeMillis()
-            announcedKeys.clear()
-            lastVoiceTempC = null
-            lastVoiceIcon = null
-            lastVoiceSeverity = null
-            lastVoicePrecipMm = null
-            lastVoiceRouteDistM = -100_000
-            lastVoiceAtMs = System.currentTimeMillis()
+            resetOffRouteTracker()
+            val destKey = String.format(Locale.US, "%.3f,%.3f", destinationLat, destinationLon)
+            if (destKey != lastSyncedDestKey) {
+                lastSyncedDestKey = destKey
+                announcedKeys.clear()
+                announcedCodeTimes.clear()
+                lastVoiceTempC = null
+                lastVoiceIcon = null
+                lastVoiceSeverity = null
+                lastVoicePrecipMm = null
+                lastVoiceRouteDistM = -100_000
+                lastVoiceAtMs = System.currentTimeMillis()
+            }
         } catch (_: Exception) {
             // ignore malformed JSON
         }
@@ -1083,18 +1104,11 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         var bestDistM = nodes[closestIdx].distM
         var bestOffRouteM = minNodeDist
 
-        if (closestIdx > 0) {
-            val a = nodes[closestIdx - 1]
-            val b = nodes[closestIdx]
-            val (t, offM) = projectSegment(a, b)
-            if (offM < bestOffRouteM) {
-                bestOffRouteM = offM
-                bestDistM = (a.distM + t * (b.distM - a.distM)).roundToInt()
-            }
-        }
-        if (closestIdx + 1 < nodes.size) {
-            val a = nodes[closestIdx]
-            val b = nodes[closestIdx + 1]
+        val segStart = max(0, closestIdx - 4)
+        val segEnd = min(nodes.size - 2, closestIdx + 3)
+        for (i in segStart..segEnd) {
+            val a = nodes[i]
+            val b = nodes[i + 1]
             val (t, offM) = projectSegment(a, b)
             if (offM < bestOffRouteM) {
                 bestOffRouteM = offM
@@ -1123,19 +1137,59 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         val (carRouteDistM, offRouteM) = estimateCarRouteProjection(location, closestIdx)
         val inDenseCity = isDenseUrbanDriving(location)
         val nowMs = System.currentTimeMillis()
+        if (location.provider == LocationManager.GPS_PROVIDER) {
+            lastGpsFixMs = nowMs
+        }
 
-        // 1. Background Off-Route Detection (skips dense city driving unless > 6.5 km off!)
+        // 1. Relaxed, hysteresis-confirmed Off-Route Detection (prevents false triggers from cell-tower jumps / bends):
+        // - Ignore coarse network fixes when GPS is active, and ignore fixes with accuracy > 120 m.
+        // - City: confirm >= 1.5 km off-route across >= 3 fixes (>= 20s, >= 350 m moved) -> SILENT route update (no weather speech).
+        // - Intercity: confirm >= 3.5 km off-route across >= 3 fixes (>= 25s, >= 500 m moved) -> route update (speak ONLY if weather changed).
+        val isCoarseNetworkWhileGpsActive =
+            location.provider == LocationManager.NETWORK_PROVIDER && (nowMs - lastGpsFixMs < 45_000L)
+        val isAccurateFix = !isCoarseNetworkWhileGpsActive && (!location.hasAccuracy() || location.accuracy <= 120f)
+        val offThresholdM = if (inDenseCity) 1500f else 3500f
+        val resetThresholdM = if (inDenseCity) 900f else 2200f
+        val requiredDurationMs = if (inDenseCity) 20_000L else 25_000L
+        val requiredMovedM = if (inDenseCity) 350f else 500f
+
+        if (isAccurateFix) {
+            if (offRouteM > offThresholdM) {
+                if (offRouteStreak == 0) {
+                    offRouteStartMs = nowMs
+                    offRouteStartLat = location.latitude
+                    offRouteStartLon = location.longitude
+                }
+                offRouteStreak += 1
+            } else if (offRouteM < resetThresholdM) {
+                resetOffRouteTracker()
+            }
+        }
+
+        val movedSinceOffStartM = if (offRouteStreak > 0) {
+            Location.distanceBetween(offRouteStartLat, offRouteStartLon, location.latitude, location.longitude, distBuf)
+            distBuf[0]
+        } else 0f
+
+        val sustainedOffRoute =
+            offRouteStreak >= 3 &&
+                (nowMs - offRouteStartMs >= requiredDurationMs) &&
+                movedSinceOffStartM >= requiredMovedM
+        val cooldownOk =
+            (nowMs - lastOffRouteRerouteMs > OFF_ROUTE_COOLDOWN_MS) ||
+                (offRouteM > 8000f && nowMs - lastOffRouteRerouteMs > 60_000L)
+
         val shouldBgReroute =
             !bgBusy &&
                 destinationLat != 0.0 &&
-                offRouteM > 2800f &&
-                (!inDenseCity || offRouteM > 6500f) &&
-                (nowMs - lastOffRouteRerouteMs > OFF_ROUTE_COOLDOWN_MS)
+                sustainedOffRoute &&
+                cooldownOk
 
         if (shouldBgReroute) {
             lastOffRouteRerouteMs = nowMs
+            resetOffRouteTracker()
             pendingRerouteLatLon = Pair(location.latitude, location.longitude)
-            triggerBackgroundReroute(location.latitude, location.longitude, !inDenseCity)
+            triggerBackgroundReroute(location.latitude, location.longitude, speakResult = !inDenseCity)
         } else if (!bgBusy && (nowMs - lastWeatherRefreshMs > WEATHER_REFRESH_INTERVAL_MS)) {
             // 2. Periodic 10-minute live weather refresh for remaining checkpoints ahead
             lastWeatherRefreshMs = nowMs
@@ -1194,8 +1248,17 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             updateNotification(if (fuelLine != null) "$title | $fuelLine" else "$title ($sub)")
 
             val key = "${upcomingHazard.index}-${upcomingHazard.alertCode}"
-            if (voiceEnabled && distKm <= ANNOUNCE_RADIUS_KM && !announcedKeys.contains(key)) {
+            val lastCodeMs = announcedCodeTimes[upcomingHazard.alertCode] ?: 0L
+            if (
+                voiceEnabled &&
+                distKm <= ANNOUNCE_RADIUS_KM &&
+                !announcedKeys.contains(key) &&
+                (nowMs - lastCodeMs > ALERT_CODE_COOLDOWN_MS)
+            ) {
                 announcedKeys.add(key)
+                if (upcomingHazard.alertCode.isNotBlank()) {
+                    announcedCodeTimes[upcomingHazard.alertCode] = nowMs
+                }
                 speakPolish(
                     "Uwaga kierowco. Za około $distKm kilometrów, w okolicach ${upcomingHazard.placeName}, ${upcomingHazard.alertTitle}, temperatura ${upcomingHazard.tempC} stopni. ${upcomingHazard.alertDetail}"
                 )
@@ -1506,10 +1569,10 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
 
         bgExecutor.execute {
             try {
-                // 1. Fetch new route from current GPS to destination via OSRM
+                // 1. Fetch new route from current GPS to destination via OSRM (overview=full for accurate road curves!)
                 val osrmUrl = String.format(
                     Locale.US,
-                    "https://router.project-osrm.org/route/v1/driving/%.5f,%.5f;%.5f,%.5f?overview=simplified&geometries=geojson&steps=false",
+                    "https://router.project-osrm.org/route/v1/driving/%.5f,%.5f;%.5f,%.5f?overview=full&geometries=geojson&steps=false",
                     carLon,
                     carLat,
                     destLon,
@@ -1525,13 +1588,13 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                 val coordsArr = r.getJSONObject("geometry").getJSONArray("coordinates")
                 if (coordsArr.length() < 2) return@execute
 
-                // Build dense routePath along the new OSRM polyline so km & fuel stay exact!
+                // Build dense routePath (~240 nodes) along the new OSRM polyline so km, curves & fuel stay exact!
                 val newPath = ArrayList<RoutePathNode>()
                 val distBuf = FloatArray(1)
                 var cumPolyM = 0.0
                 var prevLat = 0.0
                 var prevLon = 0.0
-                val pathStep = max(1, coordsArr.length() / 100)
+                val pathStep = max(1, coordsArr.length() / 240)
                 for (i in 0 until coordsArr.length()) {
                     val pt = coordsArr.getJSONArray(i)
                     val lon = pt.getDouble(0)
@@ -1616,18 +1679,41 @@ class DriveOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                 val newFuel = fetchFuelAlongNewRouteBg(scaledPath)
 
                 mainHandler.post {
+                    val prevT = lastVoiceTempC ?: baselineTempC
+                    val prevIcon = lastVoiceIcon
+                    val prevSev = lastVoiceSeverity ?: baselineSeverity ?: 0
+                    val prevP = lastVoicePrecipMm ?: baselinePrecipMm ?: 0.0
+
                     routePath = scaledPath
                     totalRouteDistM = totalDistM
                     checkpoints = newCheckpoints
                     fuelStations = newFuel
                     announcedKeys.clear()
-                    lastWeatherRefreshMs = System.currentTimeMillis()
+                    resetOffRouteTracker()
+                    val nowDoneMs = System.currentTimeMillis()
+                    lastWeatherRefreshMs = nowDoneMs
                     val ahead = newCheckpoints.firstOrNull { it.distanceM >= 15_000 } ?: newCheckpoints.last()
                     baselineTempC = ahead.tempC
                     baselineSeverity = ahead.severity
                     baselinePrecipMm = ahead.precipMm
 
-                    if (speakResult && voiceEnabled) {
+                    // Speak on intercity reroute ONLY if ahead weather genuinely changed (never repeat identical weather!)
+                    // In dense cities (speakResult == false): route is updated silently with ZERO voice weather announcement.
+                    val weatherChanged =
+                        (ahead.severity != prevSev) ||
+                            (prevT != null && abs(ahead.tempC - prevT) >= 2) ||
+                            (prevT != null && ((prevT > 1 && ahead.tempC <= 1) || (prevT <= 1 && ahead.tempC >= 3))) ||
+                            (prevIcon != null && ahead.weatherIcon != prevIcon) ||
+                            ((prevP < 0.3 && ahead.precipMm >= 0.6) || (prevP >= 0.6 && ahead.precipMm < 0.15))
+
+                    if (speakResult && voiceEnabled && weatherChanged) {
+                        lastVoiceTempC = ahead.tempC
+                        lastVoiceIcon = ahead.weatherIcon
+                        lastVoiceSeverity = ahead.severity
+                        lastVoicePrecipMm = ahead.precipMm
+                        lastVoiceRouteDistM = 0
+                        lastVoiceAtMs = nowDoneMs
+
                         val firstHaz = newCheckpoints.firstOrNull { it.severity >= 1 }
                         val distKmTotal = max(1, totalDistM / 1000)
                         if (firstHaz != null) {

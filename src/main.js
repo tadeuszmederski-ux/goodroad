@@ -235,8 +235,17 @@ const liveDrive = new LiveDriveController({
       state.origin = { label: name, lat, lon };
       el.originInput.value = name;
       setDepartureDate(new Date(), false);
-      await planTrip();
-      if (!inDenseCity && liveDrive.voiceEnabled && state.route && state.evaluation) {
+      // Keep pin/follow-car view if active; otherwise re-frame updated route!
+      await planTrip({ fitBounds: !mapManager.isFollowingCar(), preserveVoiceHistory: true });
+      // In city: update route silently, NEVER announce weather change.
+      // Outside city: announce ONLY if weather on the new route actually changed!
+      if (
+        !inDenseCity &&
+        liveDrive.voiceEnabled &&
+        state.route &&
+        state.evaluation &&
+        liveDrive.didAheadWeatherChange(state.evaluation.points)
+      ) {
         speakChangedRouteWeather(state.route, state.evaluation.summary, state.evaluation.points);
       }
     } finally {
@@ -549,7 +558,7 @@ function renderWaypoints() {
 }
 
 // Core Route + Weather Planning Flow
-async function planTrip() {
+async function planTrip({ fitBounds = true, preserveVoiceHistory = false } = {}) {
   clearBanner();
   const originText = el.originInput.value.trim();
   const destText = el.destInput.value.trim();
@@ -625,7 +634,7 @@ async function planTrip() {
     state.lastWeatherFetchedMs = Date.now();
 
     // 4. Evaluate and render IMMEDIATELY (< 1s total!)
-    applyDepartureEvaluation(state.departureMs, true);
+    applyDepartureEvaluation(state.departureMs, fitBounds, { preserveVoiceHistory });
     el.fitRouteBtn.classList.remove('hidden');
     if (state.evaluation?.points?.[0]?.elevationM != null && !lastKnownCarPos) {
       updateAltitudeBadge(state.evaluation.points[0].elevationM);
@@ -635,7 +644,7 @@ async function planTrip() {
     const activeCheckpoints = checkpoints;
     enrichCheckpointNames(activeCheckpoints).then(() => {
       if (state.checkpoints === activeCheckpoints && state.evaluation) {
-        applyDepartureEvaluation(state.departureMs, false);
+        applyDepartureEvaluation(state.departureMs, false, { preserveVoiceHistory: true });
       }
     });
 
@@ -861,7 +870,7 @@ function shortHazardTag(code, title) {
 function buildCompactRoutePath(route) {
   const coords = route?.coordinates;
   if (!Array.isArray(coords) || coords.length < 2) return [];
-  const step = Math.max(1, Math.floor(coords.length / 110));
+  const step = Math.max(1, Math.floor(coords.length / 260));
   const raw = [];
   let cum = 0;
   for (let i = 0; i < coords.length; i++) {
@@ -944,7 +953,7 @@ function refreshNativeOverlayPermissionUi() {
   }
 }
 
-function applyDepartureEvaluation(departureMs, fitBounds = false) {
+function applyDepartureEvaluation(departureMs, fitBounds = false, { preserveVoiceHistory = false } = {}) {
   setDepartureDate(new Date(departureMs), false);
 
   const baseEval = evaluateRouteAtDeparture(state.checkpoints, state.weatherSeries, state.departureMs);
@@ -959,7 +968,9 @@ function applyDepartureEvaluation(departureMs, fitBounds = false) {
   state.departureOptions = departureOptions;
   state.selectedPointIndex = 0;
 
-  liveDrive.setRoutePoints(evaluation.points, state.route?.coordinates, state.route?.totalDistanceM);
+  liveDrive.setRoutePoints(evaluation.points, state.route?.coordinates, state.route?.totalDistanceM, {
+    preserveVoiceHistory
+  });
   try {
     window.GoodRoadAndroid?.syncRoute?.(buildNativeRoutePayload());
   } catch {
@@ -990,7 +1001,7 @@ async function refreshRouteWeatherLive(force = false) {
     // If departure was "Teraz" (within past 20 min) or in Live Drive, advance clock to real current time!
     const nowMs = Date.now();
     const isNearNow = Math.abs(state.departureMs - nowMs) < 25 * 60_000 || liveDrive.active;
-    applyDepartureEvaluation(isNearNow ? nowMs : state.departureMs, false);
+    applyDepartureEvaluation(isNearNow ? nowMs : state.departureMs, false, { preserveVoiceHistory: true });
   } catch {
     // keep cached forecast on transient network error
   } finally {
@@ -1974,7 +1985,7 @@ function bindEvents() {
     state.origin = { label: name, lat: detail.lat, lon: detail.lon };
     el.originInput.value = name;
     setDepartureDate(new Date(), false);
-    await planTrip();
+    await planTrip({ fitBounds: !mapManager.isFollowingCar(), preserveVoiceHistory: true });
   });
 
   // Phone Wi-Fi & QR Modal (with optional client-side #gkey= transfer so user never retypes API key on phone!)

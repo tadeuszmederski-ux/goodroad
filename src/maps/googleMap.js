@@ -135,8 +135,14 @@ export class GoogleMapRenderer {
     this.lastRoadEvents = [];
     this.lastFuelStations = [];
     this.carMarker = null;
+    this.lastCarLatLng = null;
     this.followCar = false;
     this.userDraggedMap = false;
+    this.multiTouchActive = false;
+    this.lastMultiTouchMs = 0;
+    this.dragStartZoom = null;
+    this.dragWasMultiTouch = false;
+    this.zoomRecenterTimer = null;
     this.onFollowCarChange = null;
     this.routeBounds = null;
     this.theme = 'dark';
@@ -159,7 +165,75 @@ export class GoogleMapRenderer {
       });
       this.trafficLayer = new gmaps.TrafficLayer();
       this.infoWindow = new gmaps.InfoWindow();
+
+      // Track multi-touch pinch-zoom so zooming IN/OUT keeps pin/follow-car mode active!
+      this.containerEl.addEventListener(
+        'touchstart',
+        (e) => {
+          if (e.touches && e.touches.length >= 2) {
+            this.multiTouchActive = true;
+            this.lastMultiTouchMs = Date.now();
+            this.dragWasMultiTouch = true;
+          }
+        },
+        { passive: true, capture: true }
+      );
+      this.containerEl.addEventListener(
+        'touchmove',
+        (e) => {
+          if (e.touches && e.touches.length >= 2) {
+            this.multiTouchActive = true;
+            this.lastMultiTouchMs = Date.now();
+            this.dragWasMultiTouch = true;
+          }
+        },
+        { passive: true, capture: true }
+      );
+      const endTouch = (e) => {
+        if (!e.touches || e.touches.length < 2) {
+          this.multiTouchActive = false;
+        }
+      };
+      this.containerEl.addEventListener('touchend', endTouch, { passive: true, capture: true });
+      this.containerEl.addEventListener('touchcancel', endTouch, { passive: true, capture: true });
+
       this.map.addListener('dragstart', () => {
+        this.dragStartZoom = this.map.getZoom();
+        this.dragWasMultiTouch = this.multiTouchActive || Date.now() - this.lastMultiTouchMs < 450;
+      });
+
+      this.map.addListener('zoom_changed', () => {
+        this.dragWasMultiTouch = true;
+        // In pin/follow-car mode, preserve follow-car lock and keep vehicle dead-center at the new zoom level!
+        // In whole-route view (followCar === false), keep whole-route rules untouched.
+        if (this.followCar && this.lastCarLatLng) {
+          if (this.zoomRecenterTimer) clearTimeout(this.zoomRecenterTimer);
+          this.zoomRecenterTimer = setTimeout(() => {
+            if (this.followCar && this.lastCarLatLng && this.map) {
+              this.map.panTo(this.lastCarLatLng);
+            }
+          }, 90);
+        }
+      });
+
+      this.map.addListener('dragend', () => {
+        const currentZoom = this.map.getZoom();
+        const wasZoomOrPinch =
+          this.dragWasMultiTouch ||
+          this.multiTouchActive ||
+          Date.now() - this.lastMultiTouchMs < 500 ||
+          (this.dragStartZoom != null && currentZoom !== this.dragStartZoom);
+        this.dragStartZoom = null;
+        this.dragWasMultiTouch = false;
+
+        if (wasZoomOrPinch) {
+          if (this.followCar && this.lastCarLatLng) {
+            this.map.panTo(this.lastCarLatLng);
+          }
+          return;
+        }
+
+        // Genuine single-finger pan away from vehicle -> exit pin/follow-car mode
         this.userDraggedMap = true;
         if (this.followCar) {
           this.setFollowCar(false);
@@ -293,6 +367,7 @@ export class GoogleMapRenderer {
 
   centerOn(lat, lon, zoom = 14) {
     if (!this.map) return;
+    this.lastCarLatLng = { lat, lng: lon };
     this.setFollowCar(true);
     this.map.panTo({ lat, lng: lon });
     if ((this.map.getZoom() || 6) < zoom) {
@@ -627,6 +702,7 @@ export class GoogleMapRenderer {
 
   setCarPosition(lat, lon) {
     if (!this.map || !window.google?.maps) return;
+    this.lastCarLatLng = { lat, lng: lon };
     const gmaps = window.google.maps;
     if (!this.carMarker) {
       this.carMarker = new gmaps.Marker({
@@ -646,9 +722,9 @@ export class GoogleMapRenderer {
       this.carMarker.setPosition({ lat, lng: lon });
     }
 
-    // Keep vehicle locked in the exact center while zoomed in (map scrolls underneath!)
-    const currentZoom = this.map.getZoom() || 6;
-    if (this.followCar || (currentZoom >= 11 && !this.userDraggedMap)) {
+    // In pin/follow-car mode: keep vehicle dead-center at ANY zoom level (zoomed in OR zoomed out!).
+    // In whole-route mode (followCar === false): never hijack the map view.
+    if (this.followCar) {
       this.map.panTo({ lat, lng: lon });
     }
   }
@@ -673,7 +749,9 @@ export class GoogleMapRenderer {
     if (this.map && window.google?.maps) {
       const center = this.map.getCenter();
       window.google.maps.event.trigger(this.map, 'resize');
-      if (this.routeBounds) {
+      if (this.followCar && this.lastCarLatLng) {
+        this.map.setCenter(this.lastCarLatLng);
+      } else if (this.routeBounds && !this.userDraggedMap) {
         this.fitRoute();
       } else if (center) {
         this.map.setCenter(center);
