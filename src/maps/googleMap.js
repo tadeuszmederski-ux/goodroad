@@ -142,6 +142,7 @@ export class GoogleMapRenderer {
     this.lastMultiTouchMs = 0;
     this.dragStartZoom = null;
     this.dragWasMultiTouch = false;
+    this.pendingZoomRecenter = false;
     this.zoomRecenterTimer = null;
     this.onFollowCarChange = null;
     this.routeBounds = null;
@@ -199,20 +200,30 @@ export class GoogleMapRenderer {
 
       this.map.addListener('dragstart', () => {
         this.dragStartZoom = this.map.getZoom();
-        this.dragWasMultiTouch = this.multiTouchActive || Date.now() - this.lastMultiTouchMs < 450;
+        this.dragWasMultiTouch = this.multiTouchActive || Date.now() - this.lastMultiTouchMs < 700;
       });
 
       this.map.addListener('zoom_changed', () => {
         this.dragWasMultiTouch = true;
-        // In pin/follow-car mode, preserve follow-car lock and keep vehicle dead-center at the new zoom level!
+        // In pin/follow-car mode, preserve follow-car lock and keep vehicle dead-center at the new zoom level (in OR out)!
         // In whole-route view (followCar === false), keep whole-route rules untouched.
         if (this.followCar && this.lastCarLatLng) {
+          this.pendingZoomRecenter = true;
           if (this.zoomRecenterTimer) clearTimeout(this.zoomRecenterTimer);
           this.zoomRecenterTimer = setTimeout(() => {
             if (this.followCar && this.lastCarLatLng && this.map) {
-              this.map.panTo(this.lastCarLatLng);
+              this.map.setCenter(this.lastCarLatLng);
             }
-          }, 90);
+          }, 70);
+        }
+      });
+
+      this.map.addListener('idle', () => {
+        if (this.pendingZoomRecenter) {
+          this.pendingZoomRecenter = false;
+          if (this.followCar && this.lastCarLatLng && this.map) {
+            this.map.setCenter(this.lastCarLatLng);
+          }
         }
       });
 
@@ -221,14 +232,15 @@ export class GoogleMapRenderer {
         const wasZoomOrPinch =
           this.dragWasMultiTouch ||
           this.multiTouchActive ||
-          Date.now() - this.lastMultiTouchMs < 500 ||
+          Date.now() - this.lastMultiTouchMs < 700 ||
           (this.dragStartZoom != null && currentZoom !== this.dragStartZoom);
         this.dragStartZoom = null;
         this.dragWasMultiTouch = false;
 
         if (wasZoomOrPinch) {
           if (this.followCar && this.lastCarLatLng) {
-            this.map.panTo(this.lastCarLatLng);
+            this.pendingZoomRecenter = true;
+            this.map.setCenter(this.lastCarLatLng);
           }
           return;
         }
@@ -367,11 +379,26 @@ export class GoogleMapRenderer {
 
   centerOn(lat, lon, zoom = 14) {
     if (!this.map) return;
+    const wasFollowing = this.followCar;
     this.lastCarLatLng = { lat, lng: lon };
     this.setFollowCar(true);
     this.map.panTo({ lat, lng: lon });
-    if ((this.map.getZoom() || 6) < zoom) {
+    if (!wasFollowing && (this.map.getZoom() || 6) < zoom) {
       this.map.setZoom(zoom);
+    }
+  }
+
+  zoomBy(delta) {
+    if (!this.map) return;
+    const cur = this.map.getZoom() || 10;
+    const next = Math.max(5, Math.min(18, cur + delta));
+    if (this.followCar && this.lastCarLatLng) {
+      this.pendingZoomRecenter = true;
+      this.map.setCenter(this.lastCarLatLng);
+      this.map.setZoom(next);
+      this.map.setCenter(this.lastCarLatLng);
+    } else {
+      this.map.setZoom(next);
     }
   }
 

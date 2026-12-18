@@ -115,6 +115,10 @@ export class MapManager {
     this.active.centerOn(lat, lon, zoom);
   }
 
+  zoomBy(delta) {
+    this.active.zoomBy(delta);
+  }
+
   setFollowCar(enabled) {
     this.osm.setFollowCar(enabled);
     this.google.setFollowCar(enabled);

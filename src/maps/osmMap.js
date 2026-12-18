@@ -155,7 +155,7 @@ export class OsmMapRenderer {
 
     this.map.on('dragstart', () => {
       this.dragStartZoom = this.map.getZoom();
-      this.dragWasMultiTouch = this.multiTouchActive || Date.now() - this.lastMultiTouchMs < 450;
+      this.dragWasMultiTouch = this.multiTouchActive || Date.now() - this.lastMultiTouchMs < 700;
     });
 
     this.map.on('zoomstart', () => {
@@ -163,10 +163,10 @@ export class OsmMapRenderer {
     });
 
     this.map.on('zoomend', () => {
-      // In pin/follow-car mode, preserve lock and keep vehicle dead-center at the new zoom level!
+      // In pin/follow-car mode, preserve lock and keep vehicle dead-center at the new zoom level (in OR out)!
       // In whole-route view (followCar === false), keep whole-route rules untouched.
       if (this.followCar && this.lastCarLatLng) {
-        this.map.panTo(this.lastCarLatLng, { animate: false });
+        this.map.setView(this.lastCarLatLng, this.map.getZoom(), { animate: false });
       }
     });
 
@@ -175,14 +175,14 @@ export class OsmMapRenderer {
       const wasZoomOrPinch =
         this.dragWasMultiTouch ||
         this.multiTouchActive ||
-        Date.now() - this.lastMultiTouchMs < 500 ||
+        Date.now() - this.lastMultiTouchMs < 700 ||
         (this.dragStartZoom != null && currentZoom !== this.dragStartZoom);
       this.dragStartZoom = null;
       this.dragWasMultiTouch = false;
 
       if (wasZoomOrPinch) {
         if (this.followCar && this.lastCarLatLng) {
-          this.map.panTo(this.lastCarLatLng, { animate: false });
+          this.map.setView(this.lastCarLatLng, this.map.getZoom(), { animate: false });
         }
         return;
       }
@@ -307,10 +307,23 @@ export class OsmMapRenderer {
 
   centerOn(lat, lon, zoom = 14) {
     if (!this.map) return;
+    const wasFollowing = this.followCar;
     this.lastCarLatLng = [lat, lon];
     this.setFollowCar(true);
-    const targetZoom = Math.max(this.map.getZoom() || 6, zoom);
+    const curZoom = this.map.getZoom() || 6;
+    const targetZoom = wasFollowing ? curZoom : Math.max(curZoom, zoom);
     this.map.setView([lat, lon], targetZoom, { animate: true });
+  }
+
+  zoomBy(delta) {
+    if (!this.map) return;
+    const cur = this.map.getZoom() || 10;
+    const next = Math.max(5, Math.min(18, cur + delta));
+    if (this.followCar && this.lastCarLatLng) {
+      this.map.setView(this.lastCarLatLng, next, { animate: true });
+    } else {
+      this.map.setZoom(next);
+    }
   }
 
   setRadarFrame(host, path) {

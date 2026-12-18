@@ -166,6 +166,8 @@ const el = {
   radarAnimBtn: document.getElementById('radarAnimBtn'),
   radarAnimIcon: document.getElementById('radarAnimIcon'),
   overlayModeBtn: document.getElementById('overlayModeBtn'),
+  zoomInBtn: document.getElementById('zoomInBtn'),
+  zoomOutBtn: document.getElementById('zoomOutBtn'),
   centerMeBtn: document.getElementById('centerMeBtn'),
   fitRouteBtn: document.getElementById('fitRouteBtn'),
 
@@ -1919,6 +1921,14 @@ function bindEvents() {
     if (!locked && !liveDrive.active) {
       stopFollowWatch();
     }
+  });
+
+  el.zoomInBtn?.addEventListener('click', () => {
+    mapManager.zoomBy(1);
+  });
+
+  el.zoomOutBtn?.addEventListener('click', () => {
+    mapManager.zoomBy(-1);
   });
 
   el.centerMeBtn.addEventListener('click', () => {
